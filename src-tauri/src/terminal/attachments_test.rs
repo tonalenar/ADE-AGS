@@ -1,8 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    thread::sleep,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use super::attachments::{cleanup_dir, save_pasted_image_in, MAX_IMAGE_BYTES};
 
@@ -10,7 +9,9 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("ade-attach-test-{label}-{}", uuid::Uuid::new_v4()));
+        // No macOS, /var é um link: o fixture precisa de uma raiz sem redirecionamento.
+        let base = std::env::temp_dir().canonicalize().expect("resolve raiz temporaria");
+        let dir = base.join(format!("ade-attach-test-{label}-{}", uuid::Uuid::new_v4()));
         Self(dir)
     }
 
@@ -121,7 +122,8 @@ fn nunca_fora_da_pasta() {
     let saved = save_pasted_image_in(temp.path(), bytes, "image/png").expect("deve salvar");
     let saved_path = PathBuf::from(saved);
     assert!(
-        saved_path.starts_with(temp.path()),
+        saved_path.canonicalize().expect("resolve arquivo salvo")
+            .starts_with(temp.path().canonicalize().expect("resolve pasta de anexos")),
         "arquivo salvo ({:?}) deve estar dentro de {:?}",
         saved_path,
         temp.path()
@@ -157,11 +159,13 @@ fn limpeza_das_antigas() {
     assert!(Path::new(&file1).exists());
     assert!(Path::new(&file2).exists());
 
-    // Aguarda um instante para garantir que a diferenca de tempo seja positiva
-    sleep(Duration::from_millis(50));
-
-    // Com max_age de 10ms, arquivos criados a 50ms atras devem ser considerados expirados e apagados
-    let cleaned_all = cleanup_dir(temp.path(), Duration::from_millis(10));
+    // Envelhece os arquivos explicitamente, sem esperar o relógio real.
+    for path in [&file1, &file2] {
+        fs::File::open(path).expect("abre anexo")
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .expect("define data antiga");
+    }
+    let cleaned_all = cleanup_dir(temp.path(), Duration::from_secs(3600));
     assert_eq!(cleaned_all, 2, "ambos os arquivos expirados devem ser apagados");
     assert!(!Path::new(&file1).exists(), "file1 deve ter sido apagado");
     assert!(!Path::new(&file2).exists(), "file2 deve ter sido apagado");
@@ -169,7 +173,6 @@ fn limpeza_das_antigas() {
     // Subdiretorios dentro da pasta de anexos nao devem ser apagados
     let sub_dir = temp.path().join("sub_pasta");
     fs::create_dir_all(&sub_dir).expect("cria subpasta");
-    sleep(Duration::from_millis(20));
     let cleaned_dirs = cleanup_dir(temp.path(), Duration::from_millis(10));
     assert_eq!(cleaned_dirs, 0, "diretorios nao devem ser apagados na limpeza");
     assert!(sub_dir.exists(), "subpasta deve ser preservada");
@@ -178,4 +181,40 @@ fn limpeza_das_antigas() {
     let nonexistent = temp.path().join("nao_existe");
     let cleaned_missing = cleanup_dir(&nonexistent, Duration::from_secs(1));
     assert_eq!(cleaned_missing, 0, "pasta inexistente deve retornar 0");
+}
+
+#[cfg(unix)]
+#[test]
+fn rejeita_link_no_destino_dos_anexos() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("link-destino");
+    let target = temp.path().join("real");
+    fs::create_dir_all(&target).expect("cria destino real");
+    let sentinel = target.join("preservar.png");
+    fs::write(&sentinel, b"preservar").expect("cria arquivo protegido");
+    let link = temp.path().join("pasted");
+    symlink(&target, &link).expect("cria link do destino");
+
+    assert_eq!(save_pasted_image_in(&link, b"img", "image/png").unwrap_err(),
+        "Pasta de anexos redirecionada ou invalida");
+    assert_eq!(cleanup_dir(&link, Duration::ZERO), 0);
+    assert_eq!(fs::read(&sentinel).unwrap(), b"preservar");
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejeita_link_em_ancestral_dos_anexos() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new("link-ancestral");
+    let target = temp.path().join("real");
+    fs::create_dir_all(&target).expect("cria destino real");
+    let link = temp.path().join("atalho");
+    symlink(&target, &link).expect("cria link ancestral");
+
+    assert_eq!(save_pasted_image_in(&link.join("pasted"), b"img", "image/png").unwrap_err(),
+        "Pasta de anexos redirecionada ou invalida");
+    assert!(!target.join("pasted").exists());
 }
