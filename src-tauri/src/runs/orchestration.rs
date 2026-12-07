@@ -57,7 +57,24 @@ fn caller(conn: &Connection, payload: &Value) -> Result<Caller, String> {
         .get("cwd")
         .and_then(Value::as_str)
         .ok_or("falta quem pede (taskId ou cwd)")?;
-    let workspace_id = store::workspace_of_folder(conn, cwd).ok_or_else(|| {
+    // Conversas do chat podem rodar num worktree sem tab própria. Use somente o workspace
+    // gravado na própria conversa e só quando o caminho também confere; abas comuns seguem
+    // resolvendo pelo cwd como antes.
+    let thread_workspace = payload
+        .get("tabId")
+        .and_then(Value::as_str)
+        .and_then(|tab| tab.strip_prefix("thread:"))
+        .and_then(|thread_id| {
+            conn.query_row(
+                "SELECT c.workspace_id FROM chat_thread c
+                 JOIN workspaces w ON w.id = c.workspace_id
+                 WHERE c.id = ?1 AND c.cwd = ?2 AND w.deleted_at IS NULL",
+                rusqlite::params![thread_id, cwd],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+        });
+    let workspace_id = thread_workspace.or_else(|| store::workspace_of_folder(conn, cwd)).ok_or_else(|| {
         format!("{cwd} não está aberta em nenhum workspace do ADE AGS: abra-a numa aba para orquestrar de lá")
     })?;
     Ok(Caller {

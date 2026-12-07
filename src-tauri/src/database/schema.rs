@@ -1328,6 +1328,37 @@ fn migrate_mission_success(conn: &Connection) -> SqlResult<()> {
     // As conversas do modo chat que falam com o agente por protocolo (`conversa`): só aditiva, sem
     // subir user_version.
     crate::conversa::migrate(conn)?;
+    // Só metadados de indexação persistem. O conteúdo das falas fica num FTS em memória,
+    // pois transcrições podem conter segredos e não devem ser copiadas para o banco.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_transcript_index_state (
+            history_id TEXT PRIMARY KEY REFERENCES session_history(id) ON DELETE CASCADE,
+            indexed_closed_at INTEGER NOT NULL,
+            index_version INTEGER NOT NULL DEFAULT 1,
+            loaded_run_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            partial INTEGER NOT NULL DEFAULT 0,
+            retry_after INTEGER NOT NULL DEFAULT 0
+        );",
+    )?;
+    // Limpa o cache FTS persistente da primeira iteração desta funcionalidade. A tabela
+    // continha apenas dados derivados criados pelo ADE; os arquivos originais do agente não
+    // são tocados. `DROP IF EXISTS` também é inofensivo nas próximas aberturas.
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS session_transcript_history_delete;
+         DROP TABLE IF EXISTS session_transcript_fts;",
+    )?;
+    for (column, definition) in [
+        ("index_version", "INTEGER NOT NULL DEFAULT 1"),
+        ("loaded_run_id", "TEXT NOT NULL DEFAULT ''"),
+        ("retry_after", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(conn, "session_transcript_index_state", column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE session_transcript_index_state ADD COLUMN {column} {definition};"
+            ))?;
+        }
+    }
     set_user_version(conn, SCHEMA_VERSION)
 }
 

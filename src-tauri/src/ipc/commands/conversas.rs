@@ -79,11 +79,13 @@ pub(super) fn chat_new(app: &AppHandle, args: &Value) -> Result<Value, String> {
         agent_id: arg_str_opt(args, "agent").unwrap_or_else(|| "codex".into()),
         title: arg_str_opt(args, "title").unwrap_or_else(|| title_of(&text)),
         cwd,
+        workspace_id: None,
         model: arg_str_opt(args, "model"),
         effort: arg_str_opt(args, "effort"),
         // Aberta por um agente, a conversa começa supervisionada: o que ela rodar, a pessoa aprova.
         access: arg_str_opt(args, "access").unwrap_or_else(|| "ask".into()),
         account_id: arg_str_opt(args, "account"),
+        parent_ref: None,
     })?;
     api::announce(app, &row);
     tauri::async_runtime::block_on(api::send(app, &db, &row.id, &text))?;

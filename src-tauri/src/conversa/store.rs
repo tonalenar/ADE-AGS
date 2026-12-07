@@ -21,6 +21,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             agent_id TEXT NOT NULL,
             remote_id TEXT,
             cwd TEXT NOT NULL,
+            workspace_id TEXT,
             title TEXT NOT NULL DEFAULT '',
             model TEXT,
             effort TEXT,
@@ -62,8 +63,63 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             created_at INTEGER NOT NULL,
             answered_at INTEGER
         );
-        CREATE INDEX IF NOT EXISTS idx_chat_request_state ON chat_request(thread_id, state);",
+        CREATE INDEX IF NOT EXISTS idx_chat_request_state ON chat_request(thread_id, state);
+        CREATE TABLE IF NOT EXISTS chat_thread_goal (
+            thread_id TEXT PRIMARY KEY REFERENCES chat_thread(id) ON DELETE CASCADE,
+            objective TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','paused','blocked','usageLimited','budgetLimited','complete')),
+            updated_at INTEGER NOT NULL
+        );",
     )?;
+    // Conversas anteriores à coluna seguem com `NULL` e usam o workspace que o ADE conseguir
+    // inferir pela pasta. Nenhuma conversa ou dado do usuário é removido.
+    let has_workspace_id = conn.prepare("SELECT workspace_id FROM chat_thread LIMIT 0").is_ok();
+    if !has_workspace_id {
+        conn.execute_batch("ALTER TABLE chat_thread ADD COLUMN workspace_id TEXT;")?;
+    }
+    // Índice de busca local nas falas da pessoa e do agente. O FTS5 é incluído pelo SQLite bundled;
+    // a tabela não é a fonte da conversa e pode ser reconstruída a partir de `chat_item`.
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS chat_item_fts USING fts5(
+            thread_id UNINDEXED, item_id UNINDEXED, kind UNINDEXED, text,
+            tokenize = 'unicode61 remove_diacritics 2'
+        );
+        CREATE TABLE IF NOT EXISTS chat_item_fts_migration (version INTEGER PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS chat_item_fts_insert AFTER INSERT ON chat_item
+        WHEN json_valid(new.body)
+        BEGIN
+            INSERT INTO chat_item_fts(rowid, thread_id, item_id, kind, text)
+            SELECT new.rowid, new.thread_id, new.id, json_extract(new.body, '$.kind'), json_extract(new.body, '$.text')
+            WHERE json_extract(new.body, '$.kind') IN ('user', 'assistant')
+              AND length(COALESCE(json_extract(new.body, '$.text'), '')) > 0;
+        END;
+        CREATE TRIGGER IF NOT EXISTS chat_item_fts_update AFTER UPDATE ON chat_item
+        BEGIN
+            DELETE FROM chat_item_fts WHERE rowid = old.rowid;
+            INSERT INTO chat_item_fts(rowid, thread_id, item_id, kind, text)
+            SELECT new.rowid, new.thread_id, new.id, json_extract(new.body, '$.kind'), json_extract(new.body, '$.text')
+            WHERE json_valid(new.body)
+              AND json_extract(new.body, '$.kind') IN ('user', 'assistant')
+              AND length(COALESCE(json_extract(new.body, '$.text'), '')) > 0;
+        END;
+        CREATE TRIGGER IF NOT EXISTS chat_item_fts_delete AFTER DELETE ON chat_item
+        BEGIN
+            DELETE FROM chat_item_fts WHERE rowid = old.rowid;
+        END;",
+    )?;
+    let indexed = conn.prepare("SELECT 1 FROM chat_item_fts_migration WHERE version = 1")?.exists([])?;
+    if !indexed {
+        conn.execute_batch(
+            "INSERT INTO chat_item_fts(rowid, thread_id, item_id, kind, text)
+             SELECT item.rowid, item.thread_id, item.id, json_extract(item.body, '$.kind'), json_extract(item.body, '$.text')
+             FROM chat_item AS item
+             WHERE json_valid(item.body)
+               AND json_extract(item.body, '$.kind') IN ('user', 'assistant')
+               AND length(COALESCE(json_extract(item.body, '$.text'), '')) > 0
+               AND NOT EXISTS (SELECT 1 FROM chat_item_fts WHERE rowid = item.rowid);
+             INSERT INTO chat_item_fts_migration(version) VALUES (1);",
+        )?;
+    }
     // A permissão decidida no backend: o pedido INTEIRO (`chat_team::permission::Subject`, em JSON: o título só
     // guarda a primeira linha do comando) e quem respondeu e por quê (`person`, `policy`, `rule:<id>`).
     for (column, ddl) in [("subject", "TEXT"), ("decided_by", "TEXT"), ("decided_why", "TEXT"), ("claimed_at", "INTEGER")] {
@@ -76,6 +132,13 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let has = conn.prepare("SELECT 1 FROM pragma_table_info('chat_thread') WHERE name = 'memory'")?.exists([])?;
     if !has {
         conn.execute_batch("ALTER TABLE chat_thread ADD COLUMN memory TEXT;")?;
+    }
+    // Conversas laterais mantêm a referência local à conversa que as originou.
+    for (column, ddl) in [("parent_ref", "TEXT"), ("is_side_chat", "INTEGER NOT NULL DEFAULT 0")] {
+        let has = conn.prepare("SELECT 1 FROM pragma_table_info('chat_thread') WHERE name = ?1")?.exists([column])?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE chat_thread ADD COLUMN {column} {ddl};"))?;
+        }
     }
     // As sessões nativas guardadas de cada agente que já esteve na conversa (trocar de agente, `troca.rs`): aditiva.
     super::troca::migrate(conn)
@@ -96,8 +159,35 @@ pub struct ThreadRow {
     pub account_id: Option<String>,
     /// O ai-memory na abertura do processo: `on`, ou `off:<código>`; `None` = o processo ainda não abriu.
     pub memory: Option<String>,
+    /// Referência local da conversa que originou uma conversa lateral (tab:<id> ou thread:<id>).
+    pub parent_ref: Option<String>,
+    /// Conversa lateral: fica fora da lista principal, acessível pelo painel da conversa de origem.
+    pub is_side_chat: bool,
     pub state: String,
     pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Trecho de uma mensagem que bateu na busca local da sidebar.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchHit {
+    pub thread_id: String,
+    pub title: String,
+    pub agent_id: String,
+    pub cwd: String,
+    pub item_id: String,
+    pub kind: String,
+    pub excerpt: String,
+}
+
+/// Objetivo persistente associado a uma conversa por protocolo.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGoal {
+    pub thread_id: String,
+    pub objective: String,
+    pub status: String,
     pub updated_at: i64,
 }
 
@@ -109,24 +199,38 @@ pub struct Tuning {
     pub access: String,
 }
 
-const THREAD_COLS: &str = "id, agent_id, remote_id, cwd, title, model, effort, access, account_id, state, created_at, updated_at, memory";
+const THREAD_COLS: &str = "id, agent_id, remote_id, cwd, title, model, effort, access, account_id, state, created_at, updated_at, memory, parent_ref, is_side_chat";
 
 fn thread_of(r: &rusqlite::Row) -> rusqlite::Result<ThreadRow> {
     Ok(ThreadRow {
         id: r.get(0)?, agent_id: r.get(1)?, remote_id: r.get(2)?, cwd: r.get(3)?, title: r.get(4)?,
         model: r.get(5)?, effort: r.get(6)?, access: r.get(7)?, account_id: r.get(8)?, state: r.get(9)?,
-        created_at: r.get(10)?, updated_at: r.get(11)?, memory: r.get(12)?,
+        created_at: r.get(10)?, updated_at: r.get(11)?, memory: r.get(12)?, parent_ref: r.get(13)?, is_side_chat: r.get::<_, i64>(14)? != 0,
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn insert_thread(conn: &Connection, id: &str, agent_id: &str, cwd: &str, title: &str, tuning: &Tuning, account_id: Option<&str>, now: i64) -> rusqlite::Result<ThreadRow> {
+    insert_thread_with_context(conn, id, agent_id, cwd, title, tuning, account_id, None, None, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_thread_with_parent(conn: &Connection, id: &str, agent_id: &str, cwd: &str, title: &str, tuning: &Tuning, account_id: Option<&str>, parent_ref: Option<&str>, now: i64) -> rusqlite::Result<ThreadRow> {
+    insert_thread_with_context(conn, id, agent_id, cwd, title, tuning, account_id, parent_ref, None, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn insert_thread_with_context(conn: &Connection, id: &str, agent_id: &str, cwd: &str, title: &str, tuning: &Tuning, account_id: Option<&str>, parent_ref: Option<&str>, workspace_id: Option<&str>, now: i64) -> rusqlite::Result<ThreadRow> {
     conn.execute(
-        "INSERT INTO chat_thread (id, agent_id, cwd, title, model, effort, access, account_id, state, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'active', ?9, ?9)",
-        params![id, agent_id, cwd, title, tuning.model, tuning.effort, tuning.access, account_id, now],
+        "INSERT INTO chat_thread (id, agent_id, cwd, workspace_id, title, model, effort, access, account_id, state, created_at, updated_at, parent_ref, is_side_chat)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', ?10, ?10, ?11, ?12)",
+        params![id, agent_id, cwd, workspace_id, title, tuning.model, tuning.effort, tuning.access, account_id, now, parent_ref, parent_ref.is_some()],
     )?;
     thread(conn, id).map(|t| t.expect("acabou de entrar"))
+}
+
+pub fn thread_workspace_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT workspace_id FROM chat_thread WHERE id = ?1", [id], |row| row.get(0)).optional()
 }
 
 pub fn thread(conn: &Connection, id: &str) -> rusqlite::Result<Option<ThreadRow>> {
@@ -137,6 +241,45 @@ pub fn thread(conn: &Connection, id: &str) -> rusqlite::Result<Option<ThreadRow>
 pub fn threads(conn: &Connection) -> rusqlite::Result<Vec<ThreadRow>> {
     let mut stmt = conn.prepare(&format!("SELECT {THREAD_COLS} FROM chat_thread ORDER BY updated_at DESC, created_at DESC"))?;
     stmt.query_map([], thread_of)?.collect()
+}
+
+/// Lê o objetivo persistido da conversa, se houver.
+pub fn goal(conn: &Connection, thread_id: &str) -> rusqlite::Result<Option<ThreadGoal>> {
+    conn.query_row(
+        "SELECT thread_id, objective, status, updated_at FROM chat_thread_goal WHERE thread_id = ?1",
+        params![thread_id],
+        |r| Ok(ThreadGoal { thread_id: r.get(0)?, objective: r.get(1)?, status: r.get(2)?, updated_at: r.get(3)? }),
+    ).optional()
+}
+
+/// Cria ou atualiza o objetivo sem alterar nem apagar outros dados da conversa.
+pub fn set_goal(conn: &Connection, thread_id: &str, objective: &str, status: &str, now: i64) -> rusqlite::Result<ThreadGoal> {
+    conn.execute(
+        "INSERT INTO chat_thread_goal(thread_id, objective, status, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(thread_id) DO UPDATE SET objective = excluded.objective, status = excluded.status, updated_at = excluded.updated_at",
+        params![thread_id, objective, status, now],
+    )?;
+    conn.query_row(
+        "SELECT thread_id, objective, status, updated_at FROM chat_thread_goal WHERE thread_id = ?1",
+        params![thread_id],
+        |r| Ok(ThreadGoal { thread_id: r.get(0)?, objective: r.get(1)?, status: r.get(2)?, updated_at: r.get(3)? }),
+    )
+}
+
+/// Atualiza o estado de um objetivo já existente.
+pub fn set_goal_status(conn: &Connection, thread_id: &str, status: &str, now: i64) -> rusqlite::Result<Option<ThreadGoal>> {
+    conn.execute("UPDATE chat_thread_goal SET status = ?2, updated_at = ?3 WHERE thread_id = ?1", params![thread_id, status, now])?;
+    goal(conn, thread_id)
+}
+
+/// Remove somente o objetivo da conversa.
+pub fn clear_goal(conn: &Connection, thread_id: &str) -> rusqlite::Result<bool> {
+    Ok(conn.execute("DELETE FROM chat_thread_goal WHERE thread_id = ?1", params![thread_id])? > 0)
+}
+
+/// Apaga apenas uma conversa lateral (o histórico dependente é removido por ON DELETE CASCADE).
+pub fn delete_side_chat(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.execute("DELETE FROM chat_thread WHERE id = ?1 AND is_side_chat = 1", params![id]).map(|n| n > 0)
 }
 
 pub fn set_remote_id(conn: &Connection, id: &str, remote: &str) -> rusqlite::Result<()> {
@@ -203,6 +346,41 @@ pub fn tail_items(conn: &Connection, thread_id: &str, limit: i64) -> rusqlite::R
     let mut stmt = conn.prepare("SELECT body FROM chat_item WHERE thread_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
     let bodies: Vec<String> = stmt.query_map(params![thread_id, limit], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(bodies.iter().rev().filter_map(|b| serde_json::from_str(b).ok()).collect())
+}
+
+/// Busca local por palavras/prefixos em falas, sem ler o conteúdo para fora do SQLite da ADE.
+pub fn search_messages(conn: &Connection, match_query: &str, excerpt_query: &str, limit: usize) -> rusqlite::Result<Vec<MessageSearchHit>> {
+    let mut stmt = conn.prepare(
+        "SELECT thread.id, thread.title, thread.agent_id, thread.cwd, item.item_id, item.kind, item.text
+         FROM chat_item_fts AS item
+         JOIN chat_thread AS thread ON thread.id = item.thread_id
+         WHERE chat_item_fts MATCH ?1 AND thread.is_side_chat = 0
+         ORDER BY bm25(chat_item_fts), thread.updated_at DESC
+         LIMIT ?2",
+    )?;
+    let mut rows = stmt.query(params![match_query, limit.min(50) as i64])?;
+    let mut hits = Vec::new();
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(6)?;
+        hits.push(MessageSearchHit {
+            thread_id: row.get(0)?, title: row.get(1)?, agent_id: row.get(2)?, cwd: row.get(3)?,
+            item_id: row.get(4)?, kind: row.get(5)?, excerpt: search_excerpt(&text, excerpt_query),
+        });
+    }
+    Ok(hits)
+}
+
+fn search_excerpt(text: &str, query: &str) -> String {
+    const MAX_CHARS: usize = 220;
+    let needle = query.split_whitespace().next().unwrap_or(query).to_lowercase();
+    let lowered = text.to_lowercase();
+    let match_char = lowered.find(&needle).map(|at| lowered[..at].chars().count()).unwrap_or(0);
+    let chars: Vec<char> = text.chars().collect();
+    let start = match_char.saturating_sub(64).min(chars.len());
+    let excerpt: String = chars.iter().skip(start).take(MAX_CHARS).collect();
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if start + MAX_CHARS < chars.len() { "…" } else { "" };
+    format!("{prefix}{excerpt}{suffix}")
 }
 
 pub fn upsert_run(conn: &Connection, thread_id: &str, run_id: &str, status: &str, started_at: Option<i64>, completed_at: Option<i64>, duration_ms: Option<i64>) -> rusqlite::Result<()> {

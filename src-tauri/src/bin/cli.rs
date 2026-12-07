@@ -23,6 +23,11 @@ ags — controla o app ADE AGS pelo terminal
 USO
   ags <grupo> <ação> [valor] [--flag valor ...]
 
+SEGREDOS TEMPORÁRIOS (conversas interativas)
+  secret request --label \"R2\" [--description \"...\"]   Pede o valor em campo protegido e guarda no cofre por até 24 h
+  secret revoke <id>                              Remove um segredo desta conversa
+  secret run <id> -- <programa> [args...]         Envia-o só pelo stdin; a saída do programa é descartada
+
 TESTES LOCAIS (no worktree atual, sem precisar do app)
   test affected [--dry-run] [--force]          Testes afetados desde a base do worktree + alterações locais
                                              Base: branch.<nome>.agsbase; senão origin/dev, gh/dev, dev, origin/master, master
@@ -113,6 +118,7 @@ AGENTES CONECTADOS (canvas) — só alcança os conectados a este terminal
 
 TIME DO MODO CHAT — uma conversa orquestra outras (abas ou conversas por protocolo); as cordas do canvas autorizam
   team list                                   O seu time: origem (chat, canvas ou mission), orquestrador, integrantes, papel, política, branch e estado
+  team candidates                             Sessões abertas da sua pasta que o orquestrador pode ligar ao time
   team create [--title \"...\"]                 Faz do seu canvas um time (só quem a pessoa coroou); quem já está
                                               ligado a você entra junto, supervisionado
   Só o orquestrador do time:
@@ -428,8 +434,8 @@ FERRAMENTAS MCP (o que `ags mcp` oferece; gerado de ipc/mcp.rs e forge/tools.rs)
   Conta de git: git_account, git_repos, git_pr_list, git_pr_view, git_checks, git_pr_files,
     git_issue_list, git_issue_view, git_fetch, git_pull, git_push, git_pr_create, git_issue_create,
     git_tag, git_release_list, git_release_create, git_comment
-  Pares e time: peer_tell, peer_deliver, peer_handoff, peer_receipt, team_list, team_create,
-    team_link, team_unlink, team_role
+  Pares e time: peer_ask, peer_tell, peer_deliver, peer_handoff, peer_receipt, team_list,
+    team_candidates, team_create, team_link, team_unlink, team_role
   Conversas do modo chat: chat_list, chat_new, chat_send, chat_wait, chat_show, chat_stop,
     chat_pending
   Pranchetas: design_list, design_get, design_view, design_create, design_open, design_page_add,
@@ -439,6 +445,7 @@ FERRAMENTAS MCP (o que `ags mcp` oferece; gerado de ipc/mcp.rs e forge/tools.rs)
   Computer use: sim_act, desk_act
   Dispositivos: device_list, device_shot, device_action
   Perguntas à pessoa: ask_user
+  Segredos temporários: secret_request, secret_run, secret_revoke
   Permissão: approve_tool_use
 ";
 // END GENERATED: mcp-tools-help
@@ -502,10 +509,22 @@ pub(crate) fn main() -> ExitCode {
     if args[0] == "mcp" {
         return run_mcp(&args[1..]);
     }
+    if args[0] == "secret" && args.get(1).is_some_and(|action| action == "run") {
+        return run_secret(&args[2..]);
+    }
 
     // `ags skills` / `ags agents`: listar es lo único que se hace con ellos, y exigir
     // `skill list` para eso era ceremonia sin ganancia.
-    let (command, flag_args) = if args[0] == "design" {
+    let (command, flag_args) = if args[0] == "secret" {
+        match args.get(1).map(String::as_str) {
+            Some("request") => ("secret.request".to_string(), &args[2..]),
+            Some("revoke") => ("secret.revoke".to_string(), &args[2..]),
+            Some("run") => unreachable!("secret run é tratado antes do parser comum"),
+            Some(action) if action.starts_with("--") => ("secret.request".to_string(), &args[1..]),
+            Some(other) => { eprintln!("Ação de segredo desconhecida: {other}"); return ExitCode::from(EXIT_USAGE); }
+            None => ("secret.request".to_string(), &args[1..]),
+        }
+    } else if args[0] == "design" {
         match design_command(&args) {
             Ok(v) => v,
             Err(e) => { eprintln!("{e}"); return ExitCode::from(EXIT_USAGE); }
@@ -852,7 +871,7 @@ impl CliError {
 /// conversa do chat que pede um shell (`ADE_TAB_ID=thread:<id>`); o resto do grupo `tab` já diz o destino
 /// pelo id da aba. Pura.
 fn takes_caller(command: &str) -> bool {
-    const GROUPS: [&str; 17] = ["peer.", "team.", "note.", "portal.", "device.", "sim.", "desk.", "notify.", "role.", "floor.", "routine.", "say.", "recall.", "memory.", "design.", "swarm.", "events."];
+    const GROUPS: [&str; 18] = ["peer.", "team.", "note.", "portal.", "device.", "sim.", "desk.", "notify.", "role.", "floor.", "routine.", "say.", "recall.", "memory.", "design.", "swarm.", "events.", "secret."];
     command == "tab.create" || GROUPS.iter().any(|g| command.starts_with(g))
 }
 
@@ -870,7 +889,7 @@ fn with_caller(command: &str, mut parsed: Value) -> Value {
 }
 
 fn caller_from(command: &str, parsed: &mut Value, tab: Option<String>, session: Option<String>) {
-    if command.starts_with("memory.") || command.starts_with("swarm.") || command.starts_with("sim.") || command.starts_with("desk.") {
+    if command.starts_with("memory.") || command.starts_with("swarm.") || command.starts_with("sim.") || command.starts_with("desk.") || command.starts_with("secret.") {
         if let Some(map) = parsed.as_object_mut() {
             map.remove("from");
             map.remove("mission");
@@ -963,6 +982,15 @@ fn design_command(args: &[String]) -> Result<(String, &[String]), String> {
 /// valor suelto, es mejor exigir el flag que adivinar mal.
 /// Valida o uso antes do IPC, inclusive argumentos passados por --json-args.
 fn validate_usage(command: &str, args: &Value) -> Result<(), String> {
+    if command == "secret.consume" {
+        return Err("O segredo só pode ser entregue por `ags secret run <id> -- <programa>`".into());
+    }
+    if command == "secret.request" && args.get("label").and_then(Value::as_str).is_none_or(|label| label.trim().is_empty()) {
+        return Err("Uso: ags secret request --label \"nome do segredo\" [--description \"uso esperado\"]".into());
+    }
+    if command == "secret.revoke" && args.get("secretId").and_then(Value::as_str).is_none_or(|id| id.trim().is_empty()) {
+        return Err("Uso: ags secret revoke <id>".into());
+    }
     if command == "peer.check" && args.get("to").and_then(Value::as_str).is_none_or(|to| to.trim().is_empty()) {
         return Err("Uso: ags peer check <nome> [--lines 60]".into());
     }
@@ -994,6 +1022,7 @@ fn run_defaults(mut args: Value, shell_cwd: &std::path::Path) -> Result<Value, S
 fn positionals(command: &str) -> &'static [&'static str] {
     match command {
         "gemini.result" => &["id"],
+        "secret.revoke" => &["secretId"],
         "test.run" => &["suite"],
         "design.create" => &["title"],
         "design.get" | "design.delete" | "design.archive" | "design.approve.all" => &["designId"],
@@ -1035,7 +1064,7 @@ fn positionals(command: &str) -> &'static [&'static str] {
         "team.link" | "team.unlink" => &["to"],
         "team.role" => &["to", "role"],
         "team.create" => &["title"],
-        "team.list" => &[],
+        "team.list" | "team.candidates" => &[],
         "ci.watch" => &["pr"],
         // `ags peer deliver --file entrega.json` (ao orquestrador) ou `ags peer deliver QA --file ...`.
         "peer.deliver" => &["to", "text"],
@@ -1422,6 +1451,63 @@ fn to_camel_case(flag: &str) -> String {
 /// que enterarse en el momento, no diez segundos después.
 const MCP_WAIT_FOR_APP: Duration = Duration::from_secs(15);
 
+/// Entrega um segredo ao stdin de um único programa sem imprimi-lo, registrá-lo ou capturar saída.
+fn run_secret(args: &[String]) -> ExitCode {
+    if args.len() < 3 || args[1] != "--" || args[0].trim().is_empty() || args[2].trim().is_empty() {
+        eprintln!("Uso: ags secret run <id> -- <programa> [argumentos...]");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let request = with_caller("secret.consume", json!({ "secretId": args[0] }));
+    let response = match send("secret.consume", request) {
+        Ok(response) => response,
+        Err(error) => {
+            println!("{}", json!({ "error": error.message }));
+            return ExitCode::from(error.code);
+        }
+    };
+    if !response.ok {
+        println!("{}", json!({ "error": response.error.unwrap_or_else(|| "O app recusou o pedido".into()) }));
+        return ExitCode::from(EXIT_COMMAND_FAILED);
+    }
+    let Some(mut data) = response.data else {
+        println!("{}", json!({ "error": "O cofre não retornou o segredo" }));
+        return ExitCode::from(EXIT_COMMAND_FAILED);
+    };
+    let Some(value) = data.as_object_mut().and_then(|object| object.remove("secret")) else {
+        println!("{}", json!({ "error": "O cofre não retornou o segredo" }));
+        return ExitCode::from(EXIT_COMMAND_FAILED);
+    };
+    let serde_json::Value::String(secret) = value else {
+        println!("{}", json!({ "error": "O cofre retornou um valor inválido" }));
+        return ExitCode::from(EXIT_COMMAND_FAILED);
+    };
+    let Ok(cwd) = std::env::current_dir() else {
+        println!("{}", json!({ "error": "Não foi possível ler a pasta atual" }));
+        return ExitCode::from(EXIT_COMMAND_FAILED);
+    };
+    let mut command = ade_ags_lib::util::spawn::hidden_command(&args[2]);
+    command.args(&args[3..]).current_dir(cwd);
+    match ade_ags_lib::util::spawn::run_with_secret_input(
+        &mut command,
+        secret.into_bytes(),
+        Duration::from_secs(5 * 60),
+    ) {
+        Ok((status, elapsed)) => {
+            let code = status.code().unwrap_or(-1);
+            println!("{}", json!({
+                "exitCode": code,
+                "durationMs": elapsed.as_millis(),
+                "output": "stdout e stderr foram descartados; o segredo foi enviado apenas pelo stdin"
+            }));
+            ExitCode::from(if status.success() { EXIT_OK } else { EXIT_COMMAND_FAILED })
+        }
+        Err(_) => {
+            println!("{}", json!({ "error": "O programa não pôde ser iniciado ou excedeu 5 minutos; a entrada temporária foi descartada" }));
+            ExitCode::from(EXIT_COMMAND_FAILED)
+        }
+    }
+}
+
 /// Como `send`, pero esperando a que la app aparezca en vez de fallar en el primer intento.
 fn send_waiting(command: &str, args: Value) -> Result<Response, CliError> {
     let deadline = Instant::now() + MCP_WAIT_FOR_APP;
@@ -1542,6 +1628,7 @@ fn run_mcp(args: &[String]) -> ExitCode {
         stdin.lock(),
         std::io::stdout(),
         |command, payload| {
+            let payload = if command.starts_with("secret.") { with_caller(command, payload) } else { payload };
             let response = send_waiting(command, payload).map_err(|e| e.message)?;
             if response.ok {
                 Ok(response.data.unwrap_or(Value::Null))

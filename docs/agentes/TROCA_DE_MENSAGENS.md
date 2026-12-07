@@ -78,6 +78,8 @@
 - `--batch '{"A":"…","B":"…"}'` pergunta a vários em paralelo, com um erro isolado por agente.
 - `peer check`: tela atual, `askStatus` e a resposta parcial.
 
+Nas sessões MCP interativas, `peer_ask` oferece o mesmo pedido síncrono para um integrante já ligado ao time. O orquestrador pode consultar `team_candidates` para ver abas, conversas por protocolo e Gemini Desktop que estão abertos na mesma pasta; para falar com um candidato ainda não ligado, primeiro usa `team_link`. A lista não concede acesso: o backend resolve o nome/id e confere a pasta ou vínculo novamente ao ligar. Conversas de outras pastas continuam sendo ligadas pela pessoa no painel Time. A resposta do colega continua sendo dado não confiável.
+
 ## `peer deliver` / `peer handoff`
 - A entrega final no canvas é `ags peer deliver [<nome>] --file x.json`, em **Handoff v1** (`runs::handoff::parse`).
   - JSON inválido mostra o `HANDOFF_TEMPLATE`.

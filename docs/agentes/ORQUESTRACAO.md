@@ -5,6 +5,7 @@
 ## Regras para quem está numa equipe
 - **Orquestrador**:
   - delegue a cada integrante por `ags peer tell --file`, em ~2 min, **antes** de explorar o código;
+  - conversas por protocolo com MCP da ADE também podem consultar `agent_roster` e abrir subtarefas com `run_plan`; escolha qualquer agente/modelo disponível quando isso ajudar a paralelizar trabalho separável, pelo scheduler da frota. Em Antigravity, o MCP da conversa usa uma configuração temporária por turno e ações protegidas só passam em Acesso total, porque `agy --print` não abre aprovação interativa;
   - avise o QA a cada entrega recebida;
   - recrute só quando o trabalho for paralelizável, e prefira um role existente;
   - junte as branches dos membros na sua, e só você faz push e abre **um** PR.

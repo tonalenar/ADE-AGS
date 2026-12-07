@@ -50,13 +50,16 @@ Flags globais: `--version` e `--json-args '{…}'`. Uma URL `http…` solta vira
 
 ## MCP
 - `ags mcp --cwd <pasta> [--tab id] [--mission id] [--role]` serve as abas interativas; `ags mcp --task <id>` serve as tasks da frota.
+- Conversas por protocolo Codex, Claude Code e OpenCode recebem esse MCP escopado ao `thread:<id>` no próprio processo; o Codex usa overrides `-c`, o Claude usa config da conversa e o OpenCode usa `OPENCODE_CONFIG_CONTENT` mesclado com a política de acesso. Antigravity recebe o MCP numa `.agents/mcp_config.json` isolada, passada em `--add-dir`, mais `--settings` temporário com as tools pré-aprovadas pela ADE. A TUI do Codex recebe configuração MCP por processo. A CLI atual do Kimi Code não oferece MCP por processo: ele só lê configurações global e de projeto. A ADE preserva ambas; com a skill `ags-orchestrator` montada, Kimi ainda pode chamar a CLI `ags` pela ferramenta Shell. Nenhum caminho suportado altera a configuração global. O roster e `run_plan` permitem delegar ao scheduler existente e escolher qualquer agente/modelo disponível. No `agy --print`, uma ação que pede aprovação não tem como abrir diálogo; ela só passa com Acesso total.
+- Chats estruturados guardam o id do workspace de origem separadamente do `cwd`; assim o `run_plan` continua encontrando o workspace quando o agente está num worktree. Conversas antigas sem esse campo ainda tentam inferir pelo caminho.
 - É JSON-RPC 2.0 por stdio, e funciona como ponte: cada `tools/call` vira um `Request` do mesmo protocolo.
-- O servidor se chama `ags`; as tools aparecem como `mcp__ags__…`, e a de permissão é `approve_tool_use`. Os configs ficam em `~/.ags/mcp/`.
+- O servidor padrão se chama `ags`; as tools aparecem como `mcp__ags__…`, e a de permissão é `approve_tool_use`. Os configs em arquivo ficam em `~/.ags/mcp/`; o override do Codex TUI existe somente no argv do processo.
 - As tools `memory_*` só existem para tasks da frota. Abas de TUI usam a CLI.
 - Papéis de somente leitura recebem só a power `Read` (`powers_for_role`; `docs/ade-ags/MCP_MISSION_SCOPE.md`).
 - Resposta grande (acima de ~6.000 tokens) de uma tool, ou de `tab output`/`tab screen`/`peer check`/`peer pending`/`chat show`/`chat wait`/`recall get` na CLI, vai inteira para `~/.ags/spill/<aba ou tarefa>/<aleatório>.txt` (pasta 0700, arquivo 0600, nunca dentro de um repositório, apagado após 30 dias); o agente recebe cabeça, cauda e o caminho (`ipc/spill.rs`). Na CLI, `--no-spill` devolve tudo.
 - `browser_act`, `sim_act` e `desk_act` são o `portal act`/`sim act`/`desk act` da CLI, com o mesmo prazo (`timeout`, padrão 115 s, faixa 10–1.800, `ipc::mcp::act_timeout_secs`). `sim_act`/`desk_act` repassam a identidade herdada pelo processo do MCP (`ADE_TAB_ID`, `ADE_SESSION` ou o `--tab`) e o backend confere com `authorize_actor`; o `from`/`session` mandado pelo modelo é descartado. Não existem para tarefas da frota. `sim_act` se aprova sozinha (como o navegador); `desk_act` pede aprovação na TUI.
 - `ask_user` tem prazo (padrão 600 s): ao vencer devolve `status: "pending"`, nunca aprovação, e a resposta tardia chega à aba como mensagem. Integrante de time recebe `refused` (`ask_lead`) e leva a dúvida ao orquestrador.
+- Segredos temporários: `secret_request`/`secret_run`/`secret_revoke` só aparecem para conversas interativas, nunca para tasks headless. O valor fica no keyring por até 24 h, vinculado à conversa; `secret_run` o envia apenas no stdin de um executável e descarta stdout/stderr. O uso pede a aprovação normal da TUI. Para um cliente sem MCP por sessão, a skill oferece `ags secret request`, `ags secret run <id> -- <programa>` e `ags secret revoke <id>`; `secret.consume` é recusado pela CLI comum.
 
 ### Tools (região gerada)
 A tabela abaixo sai de `ipc/mcp.rs` e `forge/tools.rs`; o mesmo vale para a ajuda de `ags` e para a skill. Mudou uma tool ou um comando? Rode `bun run gen:catalogs`; o CI roda `bun run check:catalogs`.
@@ -69,12 +72,13 @@ A tabela abaixo sai de `ipc/mcp.rs` e `forge/tools.rs`; o mesmo vale para a ajud
 | Fleet orchestration | every session (read-only roles get only the Read power) | `gemini_desktop_status`, `gemini_desktop_consult`, `gemini_desktop_result`, `agent_roster`, `run_plan`, `task_add`, `task_handoff`, `task_status`, `task_result`, `run_await`, `fact_add`, `facts_read`, `fact_read`, `task_reroute`, `task_cancel` |
 | Fleet memory | fleet tasks only (`--task`) | `memory_list`, `memory_get`, `memory_search`, `memory_open`, `memory_propose`, `memory_update`, `memory_delete`, `memory_promote_fact` |
 | Git account | every session | `git_account`, `git_repos`, `git_pr_list`, `git_pr_view`, `git_checks`, `git_pr_files`, `git_issue_list`, `git_issue_view`, `git_fetch`, `git_pull`, `git_push`, `git_pr_create`, `git_issue_create`, `git_tag`, `git_release_list`, `git_release_create`, `git_comment` |
-| Peers and team | interactive tabs (`--tab`) | `peer_tell`, `peer_deliver`, `peer_handoff`, `peer_receipt`, `team_list`, `team_create`, `team_link`, `team_unlink`, `team_role` |
+| Peers and team | interactive tabs (`--tab`) | `peer_ask`, `peer_tell`, `peer_deliver`, `peer_handoff`, `peer_receipt`, `team_list`, `team_candidates`, `team_create`, `team_link`, `team_unlink`, `team_role` |
 | Chat-mode conversations | interactive sessions (`--cwd`) | `chat_list`, `chat_new`, `chat_send`, `chat_wait`, `chat_show`, `chat_stop`, `chat_pending` |
 | Designs | interactive sessions (`--cwd`) | `design_list`, `design_get`, `design_view`, `design_create`, `design_open`, `design_page_add`, `design_page_rename`, `design_page_delete`, `design_artboard_add`, `design_artboard_update`, `design_artboard_duplicate`, `design_artboard_delete`, `design_comment_add`, `design_comment_resolve`, `design_note_add` |
 | Computer use | interactive sessions (`--cwd`); the app checks the caller's tab or conversation | `sim_act`, `desk_act` |
 | Devices | interactive sessions (`--cwd`); caller reach is checked and fleet tasks are refused | `device_list`, `device_shot`, `device_action` |
 | Questions to the person | every session (team members get `refused`, see above) | `ask_user` |
+| Temporary secrets | interactive tabs (`--tab`), never headless fleet tasks | `secret_request`, `secret_run`, `secret_revoke` |
 | Permission | fleet tasks only (`--task`) | `approve_tool_use` |
 <!-- END GENERATED: mcp-tools -->
 

@@ -146,6 +146,7 @@ pub fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Response {
         "peer.disconnect" => peer_disconnect(app, args),
         "peer.role" => peer_role(app, args),
         "team.list" => super::team::team_list(app, args),
+        "team.candidates" => super::team::team_candidates(app, args),
         "team.create" => super::team::team_create(app, args),
         "team.link" => super::team::team_link(app, args),
         "team.unlink" => super::team::team_unlink(app, args),
@@ -269,6 +270,9 @@ pub fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Response {
         "run.approve" => run_approve(app, args),
         "browser.run" => browser_run(app, args),
         "user.ask" => user_ask(app, args),
+        "secret.request" => super::agent_secrets::request(app, args),
+        "secret.consume" => super::agent_secrets::consume(args),
+        "secret.revoke" => super::agent_secrets::revoke(args),
         "forge.run" => crate::forge::tools::run(app, args),
         "mcp.cancel" => {
             if let Some(id) = args.get("callId").and_then(Value::as_str) {
