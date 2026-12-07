@@ -58,6 +58,7 @@ Ele roda agentes de código em **terminais reais (PTY)**, com arquivos, diff, gi
 ### 2.4 Decisões já tomadas pelo usuário
 - **Não trocar o modelo do Codex** (`gpt-6.1-sol`) nos squads, nem propor a troca. O laço de raciocínio vazio se trata por detecção no app (Vigia). Interromper o agente ou fixar a versão do Codex CLI só com OK.
 - **O Jev custa cota**: bench real, sondas e testes reais do piloto só com OK e com teto.
+- Para iPhone físico compartilhado com a ADE, agentes usam `ags device` ou as tools MCP `device_*`. `sim-use ios-device tap` pode dizer que aceitou um toque sem efeito em apps comuns; serve para leitura, não como canal de controle. Confirmações e confiança continuam no painel da ADE.
 - Atualização das CLIs de agentes: nunca com terminal ou missão em uso.
 
 ### 2.5 Testes

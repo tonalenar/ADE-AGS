@@ -24,6 +24,7 @@
   - TCP em `127.0.0.1`, numa porta aleatória, segue de pé para provar que o app está vivo e para CLIs antigas; não tem PID, então memória, swarm e computer use fecham por ele.
   - O handshake fica em `~/.ags/ipc.json` (global) e em `~/.ags/ipc/<pid>.json`. Os filhos herdam `AGS_HANDSHAKE`.
 - **Sandbox do agente**: um sandbox que bloqueia AF_UNIX (o `workspace-write` do Codex, o seatbelt fechado do Gemini, o sandbox do Bash do Claude Code) faz todo `ags` falhar com `Operation not permitted`. A CLI devolve exit 1 com o que fazer em cada agente e **nunca** manda reiniciar o app (`credential_connect_error`). Opções e medições em [`COMPUTER_USE_SUPERFICIES.md`](../ade-ags/COMPUTER_USE_SUPERFICIES.md#sandbox-dos-agentes).
+- **iPhone físico compartilhado com a ADE**: use `ags device list`/`shot`/ações ou MCP `device_list`/`device_shot`/`device_action`. `sim-use ios-device tap` pode aceitar e ignorar toques em apps comuns; não o trate como canal de controle. A confirmação e a confiança do aparelho são aplicadas pela ADE e não devem ser contornadas.
 - Limites: 256 conexões e 8 MB por request. O token é comparado em tempo constante.
 - `memory.*` e `swarm.*` exigem `ADE_SESSION` e que o processo seja descendente do PTY da aba (`terminal/session.rs::authorize`).
 - `memory.compact` e `workspace.restore` são negados a agentes (`AGENT_MAINTENANCE_DENIED`): só pela UI.

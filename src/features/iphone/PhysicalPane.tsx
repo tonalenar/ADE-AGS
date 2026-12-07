@@ -10,10 +10,10 @@ import { AlertaToast } from "@/shared/ui/alerts";
 import { ConnectHint } from "./ConnectHint";
 import { DeviceBar } from "./DeviceBar";
 import { DeviceFrame, screenRadiusOf } from "./DeviceFrame";
-import { iphoneType } from "./ipc";
+import { iphoneMirrorConnect, iphoneMirrorDisconnect, iphoneType } from "./ipc";
 import { canTouch, fitScale, frameLayout, isReady, physicalScreen, stepZoom } from "./model";
 import { MirrorStatusLine, PhysicalMirror, TransportBadge } from "./PhysicalParts";
-import { refreshPhysical, useIphoneStore, useMirrorStatus, usePhysicalDevices } from "./store";
+import { refreshPhysical, setMirrorDisconnected, useIphoneStore, useMirrorStatus, usePhysicalDevices } from "./store";
 
 function useBoxSize() {
   const ref = useRef<HTMLDivElement>(null);
@@ -63,12 +63,13 @@ function KeyboardButton({ device, name, ready }: { device: string; name: string;
  * linha de estado; no meio, a moldura do modelo com os botões da lateral funcionando, a tela espelhada (clique e
  * arraste tocam, a rolagem com dois dedos rola, a pinça amplia; com a tela em foco, o teclado digita) e a pílula com
  * início, alternador de apps, foto e o "⋯"; à direita, teclado e zoom. O aparelho vai para os agentes como o
- * simulador: só com a chave, e cada ação deles pergunta à pessoa até ela dizer "sempre neste aparelho".
+ * simulador: só com a chave; ações que mudam o aparelho pedem confirmação até a pessoa autorizar sempre.
  */
 export function PhysicalPane({ device, picker }: { device: string; picker: ReactNode }) {
   const { t } = useTranslation();
   const devices = useIphoneStore((s) => s.devices);
   const loaded = useIphoneStore((s) => s.loaded);
+  const disconnected = useIphoneStore((s) => s.disconnectedDevices.includes(device));
   const status = useMirrorStatus(device);
   const control = useChatStore((s) => s.deviceControl);
   const current = devices.find((d) => d.id === device);
@@ -80,8 +81,38 @@ export function PhysicalPane({ device, picker }: { device: string; picker: React
   useEffect(() => { setPanelDevice("ios", device, current?.name ?? null); }, [device, current?.name]);
   const { ref, size } = useBoxSize();
   const fail = useCallback((e: unknown) => { void AlertaToast(name, String(e), "error", 5000); }, [name]);
-  const ready = canTouch(status);
+  const ready = !disconnected && canTouch(status);
   const [zoom, setZoom] = useState<number | "fit">("fit");
+  const [searching, setSearching] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
+
+  const searchDevices = async () => {
+    setSearching(true);
+    try {
+      await refreshPhysical();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const toggleSession = async () => {
+    setSessionBusy(true);
+    try {
+      if (disconnected) {
+        await iphoneMirrorConnect(device);
+        setMirrorDisconnected(device, false);
+      } else {
+        await iphoneMirrorDisconnect(device);
+        setMirrorDisconnected(device, true);
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setSessionBusy(false);
+    }
+  };
 
   const family = current?.family ?? "iphone";
   const points = physicalScreen(status?.display ?? null, family);
@@ -98,9 +129,18 @@ export function PhysicalPane({ device, picker }: { device: string; picker: React
       <div className="@container shrink-0 border-b border-gray-200 dark:border-white/[0.08]">
         <div className="h-12 flex items-center gap-2 px-3 text-chat-note whitespace-nowrap">
           {picker}
-          {!missing && <MirrorStatusLine status={status} className="text-gray-600 dark:text-white/60" />}
+          {!missing && !disconnected && <MirrorStatusLine status={status} className="text-gray-600 dark:text-white/60" />}
           <span className="flex-1" />
           {current && <span className="hidden @[30rem]:inline-flex"><TransportBadge transport={current.transport} tone="panel" /></span>}
+          <button type="button" className={ibCls} title={t("iphone.search")} aria-label={t("iphone.search")} disabled={searching}
+            onClick={() => { void searchDevices(); }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className={`h-[16px] w-[16px] ${searching ? "animate-spin" : ""}`} aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-4M4 4v4h4M4 13a8 8 0 0 0 14.9 4M20 20v-4h-4" /></svg>
+          </button>
+          {current && <button type="button" className={`${ibCls} ${disconnected ? "text-accent-600 dark:text-accent-400" : ""}`} title={t(disconnected ? "iphone.session.connect" : "iphone.session.disconnect")}
+            aria-label={t(disconnected ? "iphone.session.connect" : "iphone.session.disconnect")} disabled={sessionBusy} onClick={() => { void toggleSession(); }}>
+            {disconnected ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-[16px] w-[16px]" aria-hidden="true"><path d="M8 7 4 11l4 4M4 11h10a5 5 0 0 1 5 5v1M16 7l4 4-4 4M20 11H10a5 5 0 0 0-5 5v1" /></svg>
+              : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-[16px] w-[16px]" aria-hidden="true"><path d="M8 7 4 11l4 4M4 11h10a5 5 0 0 1 5 5v1M16 7l4 4-4 4M20 11H10a5 5 0 0 0-5 5v1M3 3l18 18" /></svg>}
+          </button>}
         </div>
       </div>
 
@@ -112,8 +152,13 @@ export function PhysicalPane({ device, picker }: { device: string; picker: React
             <div className="flex min-h-full min-w-full w-max flex-col items-center justify-center gap-4 px-6 py-5">
               <DeviceFrame device={device} name={name} layout={layout} screen={screen} enabled={ready}>
                 <PhysicalMirror screenId="chat-devices-physical" device={device} known={!missing} status={status} radius={screenRadiusOf(layout, screen.width)} onError={fail} />
+                {disconnected && <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/45">
+                  <button type="button" className="rounded-lg bg-white/15 px-3 py-1.5 text-chat-note font-medium hover:bg-white/25 disabled:opacity-50" disabled={sessionBusy} onClick={() => { void toggleSession(); }}>
+                    {t("iphone.session.connect")}
+                  </button>
+                </div>}
               </DeviceFrame>
-              <DeviceBar device={device} name={name} status={status} ready={ready} />
+              {!disconnected && <DeviceBar device={device} name={name} status={status} ready={ready} />}
             </div>
           )}
         </div>

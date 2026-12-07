@@ -109,7 +109,7 @@ an image of a page, `ags portal screenshot <portal>` saves a PNG and returns its
 window (Playwright/Puppeteer/Selenium with headless: false): it opens outside the canvas.\n\
 Computer use: browser_act (canvas browser), sim_act (a reachable iOS simulator or physical iPhone/iPad) and desk_act (the Mac screen; \
 the person consents at the start of every act) let Jev drive a whole goal. device_list shows reachable devices and stable phone ids; \
-device_shot takes a local screenshot; device_action performs one authorized tap, swipe, key, button or type. Never guess between phones. \
+device_shot takes a local screenshot; device_action can list iPhone apps, launch/close one by bundle id, open a URL, tap, swipe, press a key/button or type. Never guess between phones. \
 Pass expects so success is checked, read \
 report.status (done / unverified / blocked / unsure / stuck / limit): a call that returns is not a success by itself, \
 and a blocked act must not be retried unchanged. timeout includes the person answering a confirmation: use 300 when \
@@ -683,10 +683,12 @@ fn device_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "device_action",
-            "description": "Perform one `ags device` action on a reachable device. On physical iPhones, tap/swipe/key/button ask for confirmation until trusted for that phone, and type always asks; no answer means no action. Use `device_shot` first for coordinate-based taps. The iPhone physical path rejects unsupported operations before acting.",
+            "description": "Perform one `ags device` action on a reachable device. On physical iPhones, list apps, launch/close by bundle ID, open URLs, tap, swipe, key and button are supported; mutating actions ask for confirmation until trusted for that phone, and typing always asks. Use `device_shot` first for coordinate-based taps. The chat-panel control switch and per-device trust still apply.",
             "inputSchema": { "type": "object", "properties": {
                 "name": { "type": "string", "description": "The device name or stable id from `device_list`." },
-                "action": { "type": "string", "enum": ["tap", "swipe", "type", "key", "button"], "description": "The one-step device action." },
+                "action": { "type": "string", "enum": ["apps", "launch", "close", "open", "tap", "swipe", "type", "key", "button"], "description": "The one-step device action; `apps` lists installed iPhone apps, `launch`/`close` take a bundle ID, and `open` takes a URL." },
+                "package": { "type": "string", "description": "App bundle ID for `launch` or `close` (for example, `com.apple.mobilesafari`)." },
+                "url": { "type": "string", "description": "Absolute URL to open on the iPhone, including an app URL scheme if needed." },
                 "x": { "type": "number", "description": "Tap x in iOS points." },
                 "y": { "type": "number", "description": "Tap y in iOS points." },
                 "x1": { "type": "number", "description": "Swipe start x in iOS points." },

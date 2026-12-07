@@ -917,16 +917,16 @@ pub fn crop_size(coded: (u32, u32), display: Option<(u32, u32)>) -> (u32, u32) {
     }
 }
 
-/// O que o aparelho físico não faz pelos agentes (a lista de apps, abrir URL, girar e ligar são do simulador).
+/// O que continua indisponível no aparelho físico. O CoreDevice cobre apps, URLs, toque e entrada HID.
 pub fn agent_unsupported(action: &str) -> bool {
-    matches!(action, "open" | "launch" | "close" | "start" | "rotate" | "clipboard" | "tree")
+    matches!(action, "start" | "rotate" | "clipboard" | "tree")
 }
 
-/// Um agente no celular de verdade: olhar (`shot`) passa; tocar, deslizar, tecla e botão pedem à pessoa até ela dizer
+/// Um agente no celular de verdade: olhar (`shot`) e listar apps passam; ações pedem à pessoa até ela dizer
 /// "sempre neste aparelho"; digitar texto pede sempre (não se sabe em que campo o texto cai).
 pub fn agent_asks(action: &str, trusted: bool) -> bool {
     match action {
-        "shot" => false,
+        "shot" | "apps" => false,
         "type" => true,
         _ => !trusted,
     }

@@ -126,6 +126,10 @@ export function PhysicalMirror({ screenId, device, known, status, radius, onErro
   onError: (message: string) => void;
 }) {
   const { t } = useTranslation();
+  const disconnected = useIphoneStore((s) => s.disconnectedDevices.includes(device));
+  if (disconnected) {
+    return <div className="absolute inset-0 flex items-center justify-center px-5 text-center text-[12.5px] leading-snug text-white/70">{t("iphone.session.paused")}</div>;
+  }
   const state = status?.state ?? "connecting";
   const note = !known && state !== "live" ? t("iphone.screen.notFound") : t(`iphone.screen.${state}`);
   return (

@@ -3,7 +3,7 @@ name: jev-sim-use
 description: Reach a screen, setting, or filled-in form in an iOS Simulator or Android app with one command instead of driving sim-use tap by tap. Use it whenever an agent needs to navigate an app to some state before checking or testing something there ("open Settings > Display", "search for ramen and show the results", "sign in with this email", "create a memo and save it"), even if the user only says "go to", "open", or "get to". jev-sim-use hands each step to Jev, a fast typed-judgment model, so navigation costs one shell call rather than one reasoning turn per tap. Also runs any sim-use command through `jev-sim-use exec`.
 metadata:
   version: "0.4.2"
-version: "0.4.2+ade.1" # ade-ags
+version: "0.4.2+ade.2" # ade-ags
 ---
 
 <!-- ADE AGS:BEGIN -->
@@ -12,6 +12,11 @@ version: "0.4.2+ade.1" # ade-ags
 ADE AGS ships and updates this copy of the skill, pinned to upstream `0.4.2` (commit `8aea477`). Check `ADE_TAB_ID` or `AGS_HANDSHAKE`: when either is set you run inside ADE AGS, and these rules win over the rest of this file.
 
 1. **To act on an iOS Simulator, use the app's own path.** Run `ags sim act <node> "<goal>" [--fill screen=…] [--expect text:…] [--expect visual:changed|darker|lighter]`, or the MCP tool `sim_act`. It uses the Jev that the person configured in ADE AGS. The app keeps the API key in the OS keyring. It asks the person before sensitive taps and honors "Always on this device". `--fill` values never reach the provider, and only one act runs per device. Read `report.status`: exit 0 alone does not mean success. The `ags-orchestrator` skill has the full contract in its "Computer use with Jev" section.
+### Physical iPhone or iPad shared with ADE AGS
+
+This is a real device, not an iOS Simulator. Use `ags device list` (or MCP `device_list`) to get its reachable id, then `ags device shot <id>` / `device_shot` to inspect the screen and `ags device <action>` / `device_action` for app listing, launch/close, URL open, tap, swipe, key, button or type. Read the screenshot first; tap coordinates are in iOS points. ADE sends physical touches and keyboard input through its CoreDevice HID session, so this path does not need WebDriverAgent or a signing identity.
+
+Do not use `sim-use ios-device tap` as the control path for a physical iPhone in ADE: its experimental accessibility tap can report success while ordinary App Store apps ignore it, and it has no coordinate-touch fallback. `sim-use ios-device ui` may still help inspect accessibility. Respect the ADE's per-device confirmation/trust flow; typing always asks, and nothing should bypass the panel's device-control switch.
 2. **Read the screen with sim-use.** `jev-sim-use exec ui` (or `sim-use ui`) is local and read-only. Use it to see the accessibility tree, elements below the fold and exact values, both before writing a goal and to verify after `ags sim act` returns `unverified`, `unsure` or `stuck`.
 3. **Run `jev-sim-use "<goal>"` itself only in two cases:** `ags sim act` cannot reach the device (an Android device, or a simulator that is not a node of your canvas or chat panel), or the person asked for jev-sim-use by name. In both cases:
    - Never run it while an `ags sim act` runs on the same device.
