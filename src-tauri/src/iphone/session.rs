@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use super::model::{self, GateAction, HelperEvent, HelperMsg, Link, LinkState, Transport};
+use super::model::{self, AccessUnit, GateAction, HelperEvent, HelperMsg, Link, LinkState, Transport};
 use super::native::decoder::Decoder;
 use super::native::view::{debug_on, now_ns, Presenter, Sink};
 
@@ -332,6 +332,9 @@ impl Worker {
         let mut refreshed = Instant::now();
         // Para o diagnóstico: quando saiu a última entrada (o primeiro quadro depois dela é a reação do aparelho).
         let mut last_input: Option<Instant> = None;
+        // Com o diagnóstico ligado, os datagramas crus vão para a pasta de dados (`iphone::native::replay` os reproduz).
+        // É a tela da pessoa: só na pasta de dados da instância, até 80 MB.
+        let mut recording = recorder(child.generation);
 
         loop {
             let now = Instant::now();
@@ -346,11 +349,24 @@ impl Worker {
             if started {
                 deadline = deadline.min(refreshed + model::KEYFRAME_REFRESH);
             }
+            if depacketizer.has_pending() {
+                deadline = deadline.min(last_packet + FLUSH_AFTER);
+            }
             let msg = match self.rx.recv_timeout(deadline.saturating_duration_since(now)) {
                 Ok(msg) => msg,
                 Err(RecvTimeoutError::Disconnected) => return Ended::Stop,
                 Err(RecvTimeoutError::Timeout) => {
                     let now = Instant::now();
+                    if depacketizer.has_pending() && now >= last_packet + FLUSH_AFTER {
+                        if let Some(unit) = depacketizer.flush() {
+                            diag.1 += 1;
+                            diag.3 += u64::from(unit.irap);
+                            let clock = Clock { now, born, arrived: now_ns(), sender_report, min_offset };
+                            if let Err(ended) = self.decode_unit(unit, &clock, &mut decoder, &mut gate, &mut diag.4, &mut last_input) {
+                                return ended;
+                            }
+                        }
+                    }
                     if idle_since.is_some_and(|since| now >= since + model::IDLE_GRACE) {
                         return Ended::Idle;
                     }
@@ -430,6 +446,12 @@ impl Worker {
                         }
                         continue;
                     }
+                    if let Some((file, written)) = recording.as_mut() {
+                        use std::io::Write as _;
+                        if *written < RECORD_CAP && file.write_all(&(packet.len() as u32).to_be_bytes()).and_then(|()| file.write_all(&packet)).is_ok() {
+                            *written += packet.len() + 4;
+                        }
+                    }
                     let dropped_before = depacketizer.dropped;
                     let pushed = depacketizer.push(&packet);
                     if pushed.gap {
@@ -448,8 +470,8 @@ impl Worker {
                         }
                         if now.duration_since(diag.0) >= Duration::from_secs(1) {
                             eprintln!(
-                                "[iphone] montagem: {} quadros, {} perdas, {} IRAP, {} descartados por gate, {} incompletos (total) · tipos de pacote {:?}",
-                                diag.1, diag.2, diag.3, diag.4, depacketizer.dropped, depacketizer.packet_kinds()
+                                "[iphone] montagem: {} quadros, {} perdas, {} IRAP, {} descartados por gate, {} incompletos (total) · {} fatias juntadas ao próprio quadro (total) · tipos de pacote {:?}",
+                                diag.1, diag.2, diag.3, diag.4, depacketizer.dropped, depacketizer.continued_slices, depacketizer.packet_kinds()
                             );
                             diag = (now, 0, 0, 0, 0);
                         }
@@ -461,46 +483,9 @@ impl Worker {
                         gate.on_gap(ms(now));
                     }
                     if let Some(unit) = pushed.unit {
-                        if let Some(params) = &unit.params {
-                            if decoder.as_ref().is_none_or(|d| d.params() != params) {
-                                // O antigo sai antes: espera os quadros dele e solta a sessão do VideoToolbox.
-                                drop(decoder.take());
-                                if debug_on() {
-                                    eprintln!("[iphone] decodificador novo (VPS {} B, SPS {} B, PPS {} B)", params.vps.len(), params.sps.len(), params.pps.len());
-                                }
-                                match Decoder::new(params, Box::new(Sink(self.presenter.clone()))) {
-                                    Ok(d) => {
-                                        decoder = Some(d);
-                                        gate.on_new_decoder(&unit, ms(now));
-                                    }
-                                    Err(e) => return Ended::Lost(e),
-                                }
-                            }
-                        }
-                        let action = gate.on_unit(&unit, ms(now));
-                        if action == GateAction::Drop {
-                            diag.4 += 1;
-                        }
-                        if action == GateAction::Decode {
-                            if let Some(d) = decoder.as_mut() {
-                                if debug_on() {
-                                    if let Some((ntp, rtp)) = sender_report {
-                                        // Captura no relógio do aparelho → chegada no Mac, descontado o deslocamento
-                                        // mínimo dos relógios (≈ atraso menos uma ida pela rede).
-                                        let captured = ntp + f64::from(unit.ts.wrapping_sub(rtp) as i32) / RTP_CLOCK;
-                                        self.presenter.note_capture(arrived, (wall_now() - captured - min_offset) * 1000.0);
-                                    }
-                                }
-                                if let Some(sent) = last_input.take() {
-                                    if debug_on() {
-                                        eprintln!("[iphone] entrada→1º quadro novo chegou em {:.0} ms (+ ~4 ms de decodificação)", now.duration_since(sent).as_secs_f64() * 1000.0);
-                                    }
-                                }
-                                if let Err(e) = d.decode(&unit, arrived) {
-                                    eprintln!("[iphone] {e}");
-                                    gate.on_gap(ms(now));
-                                }
-                            }
+                        let clock = Clock { now, born, arrived, sender_report, min_offset };
+                        if let Err(ended) = self.decode_unit(unit, &clock, &mut decoder, &mut gate, &mut diag.4, &mut last_input) {
+                            return ended;
                         }
                     }
                     if gate.gave_up(ms(now)) {
@@ -516,6 +501,47 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Um quadro montado: refaz o decodificador se os parâmetros mudaram, passa pela espera do quadro-chave e decodifica.
+    fn decode_unit(&mut self, unit: AccessUnit, clock: &Clock, decoder: &mut Option<Decoder>, gate: &mut model::KeyframeGate, gated: &mut u64, last_input: &mut Option<Instant>) -> Result<(), Ended> {
+        let ms = clock.now.saturating_duration_since(clock.born).as_millis() as u64;
+        if let Some(params) = &unit.params {
+            if decoder.as_ref().is_none_or(|d| d.params() != params) {
+                // O antigo sai antes: espera os quadros dele e solta a sessão do VideoToolbox.
+                drop(decoder.take());
+                if debug_on() {
+                    eprintln!("[iphone] decodificador novo (VPS {} B, SPS {} B, {} PPS)", params.vps.len(), params.sps.len(), params.all_pps().len());
+                }
+                let made = Decoder::new(params, Box::new(Sink(self.presenter.clone()))).map_err(Ended::Lost)?;
+                *decoder = Some(made);
+                gate.on_new_decoder(&unit, ms);
+            }
+        }
+        let action = gate.on_unit(&unit, ms);
+        if action == GateAction::Drop {
+            *gated += 1;
+            return Ok(());
+        }
+        let Some(d) = decoder.as_mut() else { return Ok(()) };
+        if debug_on() {
+            if let Some((ntp, rtp)) = clock.sender_report {
+                // Captura no relógio do aparelho → chegada no Mac, descontado o deslocamento mínimo dos relógios
+                // (≈ atraso menos uma ida pela rede).
+                let captured = ntp + f64::from(unit.ts.wrapping_sub(rtp) as i32) / RTP_CLOCK;
+                self.presenter.note_capture(clock.arrived, (wall_now() - captured - clock.min_offset) * 1000.0);
+            }
+            if let Some(sent) = last_input.take() {
+                eprintln!("[iphone] entrada→1º quadro novo chegou em {:.0} ms (+ ~4 ms de decodificação)", clock.now.duration_since(sent).as_secs_f64() * 1000.0);
+            }
+        } else {
+            last_input.take();
+        }
+        if let Err(e) = d.decode(&unit, clock.arrived) {
+            eprintln!("[iphone] {e}");
+            gate.on_gap(ms);
+        }
+        Ok(())
     }
 
     /// Para o helper (que para o stream no aparelho) e espera ele sair; se não sair a tempo, encerra o processo que
@@ -548,6 +574,33 @@ impl Worker {
         }
     }
 }
+
+/// O relógio de um quadro: agora, o começo da sessão, a chegada e o mapa do RTCP (para o diagnóstico de atraso).
+struct Clock {
+    now: Instant,
+    born: Instant,
+    arrived: u64,
+    sender_report: Option<(f64, u32)>,
+    min_offset: f64,
+}
+
+/// Quanto a gravação de diagnóstico guarda, no máximo.
+const RECORD_CAP: usize = 80 << 20;
+
+/// A gravação do stream para o diagnóstico: só com `ADE_IPHONE_FPS` e uma pasta de dados própria (`ADE_AGS_DATA_DIR`).
+fn recorder(generation: u64) -> Option<(std::io::BufWriter<std::fs::File>, usize)> {
+    if !debug_on() {
+        return None;
+    }
+    let dir = std::env::var_os("ADE_AGS_DATA_DIR")?;
+    let path = std::path::Path::new(&dir).join(format!("iphone-gravacao-{generation}.bin"));
+    let file = std::fs::File::create(&path).ok()?;
+    eprintln!("[iphone] gravando o stream em {}", path.display());
+    Some((std::io::BufWriter::new(file), 0))
+}
+
+/// Sem pacote novo por este tempo, o quadro que esperava mais fatias sai (as fatias de um quadro chegam juntas).
+const FLUSH_AFTER: Duration = Duration::from_millis(4);
 
 fn send(child: &mut Child, command: &str) {
     if let Some(stdin) = child.stdin.as_mut() {

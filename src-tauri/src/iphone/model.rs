@@ -225,7 +225,37 @@ pub mod nal {
 pub struct ParamSets {
     pub vps: Vec<u8>,
     pub sps: Vec<u8>,
+    /// O PPS de id 0 (ou o primeiro que chegou).
     pub pps: Vec<u8>,
+    /// Os outros PPS, pelo id: um quadro pode usar outro PPS, e o decodificador precisa de todos.
+    pub more_pps: std::collections::BTreeMap<u32, Vec<u8>>,
+}
+
+impl ParamSets {
+    /// Todos os PPS, o principal primeiro.
+    pub fn all_pps(&self) -> Vec<Vec<u8>> {
+        let mut out = vec![self.pps.clone()];
+        out.extend(self.more_pps.values().cloned());
+        out
+    }
+}
+
+/// O `pps_pic_parameter_set_id` (o primeiro `ue(v)` depois do cabeçalho de 2 bytes).
+pub fn pps_id(nal: &[u8]) -> Option<u32> {
+    let bits = nal.get(2..)?;
+    let bit = |i: usize| bits.get(i / 8).map(|b| (b >> (7 - i % 8)) & 1);
+    let mut zeros = 0usize;
+    while bit(zeros)? == 0 {
+        zeros += 1;
+        if zeros > 31 {
+            return None;
+        }
+    }
+    let mut value = 0u32;
+    for i in 0..zeros {
+        value = (value << 1) | u32::from(bit(zeros + 1 + i)?);
+    }
+    Some((1u32 << zeros) - 1 + value)
 }
 
 /// Um quadro completo: as NALs de imagem (sem os conjuntos de parâmetros) e o horário RTP.
@@ -273,11 +303,39 @@ pub struct Depacketizer {
     /// Quadros descartados por estarem incompletos (para o diagnóstico).
     pub dropped: u64,
     kinds: std::collections::BTreeMap<u8, u64>,
+    /// O quadro que o marcador fechou, esperando para ver se vem mais uma fatia dele (o aparelho marca o fim de cada
+    /// fatia; um quadro grande pode ter várias, todas com o mesmo horário).
+    pending: Option<AccessUnit>,
+    /// Fatias que chegaram depois do marcador do mesmo quadro e foram juntadas a ele (para o diagnóstico).
+    pub continued_slices: u64,
 }
 
 /// RTP e RTCP na mesma porta (RFC 5761): o RTCP tem o 2º byte entre 192 e 223.
 pub fn is_rtcp(pkt: &[u8]) -> bool {
     pkt.len() >= 8 && pkt[0] >> 6 == 2 && (192..=223).contains(&pkt[1])
+}
+
+/// O pacote começa um quadro (`Some(true)`: conjuntos de parâmetros ou fatia com `first_slice_segment_in_pic_flag`),
+/// continua um (`Some(false)`: fatia sem o flag) ou não diz (`None`: pedaço do meio de um fragmento, SEI…).
+fn slice_start(payload: &[u8]) -> Option<bool> {
+    let kind = nal::kind(payload);
+    match kind {
+        nal::VPS | nal::SPS | nal::PPS => Some(true),
+        k if nal::is_vcl(k) => payload.get(2).map(|b| b & 0x80 != 0),
+        nal::FU => {
+            let header = *payload.get(2)?;
+            let inner = header & 0x3f;
+            (header & 0x80 != 0 && nal::is_vcl(inner)).then(|| payload.get(3).is_some_and(|b| b & 0x80 != 0))
+        }
+        nal::AP => {
+            // A primeira NAL de dentro decide.
+            let size = usize::from(u16::from_be_bytes([*payload.get(2)?, *payload.get(3)?]));
+            let first = payload.get(4..4 + size)?;
+            slice_start(first)
+        }
+        nal::PACI => Some(true),
+        _ => None,
+    }
 }
 
 impl Depacketizer {
@@ -324,6 +382,27 @@ impl Depacketizer {
             }
         }
         self.last_seq = Some(seq);
+        let payload = &pkt[start..end];
+        if let Some(waiting) = self.pending.as_ref() {
+            let same_picture = waiting.ts == ts && slice_start(payload) == Some(false);
+            if out.gap {
+                // A perda pode ter levado fatias do quadro que esperava: ele não sai.
+                self.pending = None;
+                self.dropped += 1;
+            } else if same_picture {
+                // Mais uma fatia do quadro que o marcador fechou: volta a montar o mesmo quadro.
+                let waiting = self.pending.take().expect("pendente");
+                self.continued_slices += 1;
+                self.ts = Some(ts);
+                self.nals = waiting.nals;
+                self.damaged = false;
+                if waiting.params.is_some() {
+                    self.params_new = true;
+                }
+            } else {
+                out.unit = self.pending.take();
+            }
+        }
         if self.ts != Some(ts) {
             // Quadro novo sem o marcador do anterior: o anterior ficou incompleto.
             if !self.nals.is_empty() || self.fu.is_some() {
@@ -334,12 +413,23 @@ impl Depacketizer {
             self.damaged = out.gap;
         }
 
-        self.payload(&pkt[start..end]);
+        self.payload(payload);
 
         if marker {
-            out.unit = self.finish(ts);
+            // Não sai já: pode vir outra fatia do mesmo quadro. Sai quando o próximo quadro começar ou no `flush`.
+            self.pending = self.finish(ts);
         }
         out
+    }
+
+    /// O quadro que espera mais fatias, agora (o prazo venceu sem chegar nada: com a tela parada, o próximo pacote pode
+    /// demorar segundos).
+    pub fn flush(&mut self) -> Option<AccessUnit> {
+        self.pending.take()
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     /// Quantos pacotes de cada tipo de payload chegaram (48 = AP, 49 = FU, 50 = PACI; o resto, NAL simples): para o
@@ -432,8 +522,24 @@ impl Depacketizer {
         match nal::kind(&unit) {
             nal::VPS => self.set_param(0, unit),
             nal::SPS => self.set_param(1, unit),
-            nal::PPS => self.set_param(2, unit),
-            k if nal::is_vcl(k) => self.nals.push(unit),
+            nal::PPS => match pps_id(&unit) {
+                // O primeiro PPS (ou o de id 0) é o principal; os outros ficam pelo id.
+                Some(id) if id != 0 && !self.params.pps.is_empty() && pps_id(&self.params.pps) != Some(id) => {
+                    if self.params.more_pps.get(&id) != Some(&unit) {
+                        self.params.more_pps.insert(id, unit);
+                        self.params_new = true;
+                    }
+                }
+                _ => self.set_param(2, unit),
+            },
+            k if nal::is_vcl(k) => {
+                // Uma fatia que não é a primeira do quadro, sem a primeira antes: o começo se perdeu (ou o quadro já
+                // saiu pelo prazo). Sozinha, ela decodificaria lixo.
+                if self.nals.is_empty() && unit.get(2).is_some_and(|b| b & 0x80 == 0) {
+                    self.damaged = true;
+                }
+                self.nals.push(unit)
+            }
             _ => {} // SEI e afins: o decodificador não precisa
         }
     }

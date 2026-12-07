@@ -98,6 +98,9 @@ unsafe extern "C" {
     fn VTDecompressionSessionInvalidate(session: *mut c_void);
     fn VTSessionSetProperty(session: *mut c_void, key: CFTypeRef, value: CFTypeRef) -> OSStatus;
     static kVTDecompressionPropertyKey_RealTime: CFTypeRef;
+    static kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: CFTypeRef;
+    static kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder: CFTypeRef;
+    fn VTSessionCopyProperty(session: *mut c_void, key: CFTypeRef, allocator: CFTypeRef, out: *mut CFTypeRef) -> OSStatus;
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -151,9 +154,19 @@ struct Ctx {
     sink: Box<dyn FrameSink>,
 }
 
-unsafe extern "C" fn on_output(refcon: *mut c_void, source: *mut c_void, status: OSStatus, _flags: u32, image: *mut c_void, _pts: CMTime, _dur: CMTime) {
+/// Diagnóstico: `ADE_IPHONE_VT_LOG` imprime o status e as flags de **cada** quadro que volta do VideoToolbox
+/// (flag 0x2 = `kVTDecodeInfo_FrameDropped`), não só os que falham.
+fn vt_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ADE_IPHONE_VT_LOG").is_some())
+}
+
+unsafe extern "C" fn on_output(refcon: *mut c_void, source: *mut c_void, status: OSStatus, flags: u32, image: *mut c_void, _pts: CMTime, _dur: CMTime) {
     // SAFETY: `refcon` é o `Ctx` que vive até o `invalidate` (que espera os quadros pendentes).
     let ctx = unsafe { &*(refcon as *const Ctx) };
+    if vt_log() {
+        eprintln!("[vt] saída quadro={} status={status} flags={flags:#x} imagem={}", source as u64, !image.is_null());
+    }
     if status != 0 || image.is_null() {
         ctx.sink.failed(status);
         return;
@@ -176,13 +189,15 @@ unsafe impl Send for Decoder {}
 impl Decoder {
     /// Um decodificador para estes conjuntos de parâmetros (VPS, SPS, PPS).
     pub fn new(params: &ParamSets, sink: Box<dyn FrameSink>) -> Result<Decoder, String> {
-        let sets = [&params.vps, &params.sps, &params.pps];
+        let all_pps = params.all_pps();
+        let mut sets: Vec<&Vec<u8>> = vec![&params.vps, &params.sps];
+        sets.extend(all_pps.iter());
         let pointers: Vec<*const u8> = sets.iter().map(|s| s.as_ptr()).collect();
         let sizes: Vec<usize> = sets.iter().map(|s| s.len()).collect();
         let mut format = ptr::null_mut();
         // SAFETY: os ponteiros e tamanhos são dos vetores vivos aqui; o CoreMedia copia o que precisa.
         let status = unsafe {
-            CMVideoFormatDescriptionCreateFromHEVCParameterSets(ptr::null(), 3, pointers.as_ptr(), sizes.as_ptr(), 4, ptr::null(), &mut format)
+            CMVideoFormatDescriptionCreateFromHEVCParameterSets(ptr::null(), sets.len(), pointers.as_ptr(), sizes.as_ptr(), 4, ptr::null(), &mut format)
         };
         if status != 0 || format.is_null() {
             return Err(format!("O vídeo do aparelho veio com parâmetros que o macOS não aceitou ({status})."));
@@ -196,12 +211,20 @@ impl Decoder {
             let bgra = NSNumber::new_u32(BGRA);
             NSDictionary::from_retained_objects(&[format_key, surface_key], &[Retained::into_super(Retained::into_super(bgra)).into(), Retained::into_super(empty).into()])
         };
+        // Diagnóstico: `ADE_IPHONE_VT_SOFTWARE` pede o decodificador por software (sem o de hardware).
+        // SAFETY: chaves constantes do VideoToolbox (toll-free com `NSString`).
+        let spec: Option<Retained<NSDictionary<NSString, AnyObject>>> = std::env::var_os("ADE_IPHONE_VT_SOFTWARE").map(|_| unsafe {
+            let enable = &*(kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as *const NSString);
+            let no = NSNumber::new_bool(false);
+            NSDictionary::from_retained_objects(&[enable], &[Retained::into_super(Retained::into_super(no)).into()])
+        });
+        let spec_ptr = spec.as_ref().map_or(ptr::null(), |d| Retained::as_ptr(d) as CFTypeRef);
         let ctx = Box::into_raw(Box::new(Ctx { sink }));
         let record = OutputCallbackRecord { callback: on_output, refcon: ctx as *mut c_void };
         let mut session = ptr::null_mut();
         // SAFETY: formato e atributos vivos; o registro é copiado pela sessão.
         let status = unsafe {
-            VTDecompressionSessionCreate(ptr::null(), format, ptr::null(), Retained::as_ptr(&attributes) as CFTypeRef, &record, &mut session)
+            VTDecompressionSessionCreate(ptr::null(), format, spec_ptr, Retained::as_ptr(&attributes) as CFTypeRef, &record, &mut session)
         };
         if status != 0 || session.is_null() {
             // SAFETY: criados acima.
@@ -213,7 +236,22 @@ impl Decoder {
         }
         // Tempo real: o quadro mais novo importa mais que a fila.
         // SAFETY: chave e valor constantes.
-        unsafe { VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue) };
+        if std::env::var_os("ADE_IPHONE_VT_NOREALTIME").is_none() {
+            unsafe { VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue) };
+        }
+        if crate::iphone::native::view::debug_on() || vt_log() {
+            let mut value: CFTypeRef = ptr::null();
+            // SAFETY: chave constante; o valor (CFBoolean) volta +1 e é solto aqui.
+            unsafe {
+                let got = VTSessionCopyProperty(session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, ptr::null(), &mut value);
+                if got == 0 && !value.is_null() {
+                    eprintln!("[iphone] decodificador de hardware: {}", value == kCFBooleanTrue);
+                    CFRelease(value);
+                } else {
+                    eprintln!("[iphone] decodificador: o VideoToolbox não disse se é de hardware ({got})");
+                }
+            }
+        }
         Ok(Decoder { session, format, params: params.clone(), ctx })
     }
 
@@ -245,8 +283,12 @@ impl Decoder {
                 return Err(format!("CMSampleBuffer ({status})"));
             }
             let mut info = 0u32;
-            let status = VTDecompressionSessionDecodeFrame(self.session, sample, ASYNC, arrived_ns as *mut c_void, &mut info);
+            let flags = if std::env::var_os("ADE_IPHONE_VT_SYNC").is_some() { 0 } else { ASYNC };
+            let status = VTDecompressionSessionDecodeFrame(self.session, sample, flags, arrived_ns as *mut c_void, &mut info);
             CFRelease(sample);
+            if vt_log() {
+                eprintln!("[vt] entrada quadro={arrived_ns} bytes={len} status={status} info={info:#x}");
+            }
             if status != 0 {
                 return Err(format!("O decodificador recusou o quadro ({status})."));
             }

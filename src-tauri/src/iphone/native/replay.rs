@@ -31,7 +31,9 @@ impl FrameSink for Saver {
             *c += 1;
             *c
         };
-        if n % self.every != 0 {
+        let range = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+        let inside = range("ADE_IPHONE_REPLAY_FROM").is_none_or(|f| n >= f) && range("ADE_IPHONE_REPLAY_TO").is_none_or(|t| n <= t);
+        if n % self.every != 0 || !inside {
             return;
         }
         let (w, h) = buffer.size();
@@ -66,7 +68,7 @@ fn reproduz_gravacao() {
     let out = std::path::PathBuf::from(std::env::var("ADE_IPHONE_REPLAY_OUT").expect("ADE_IPHONE_REPLAY_OUT"));
     std::fs::create_dir_all(&out).unwrap();
     let bytes = std::fs::read(file).unwrap();
-    let saver = Arc::new(Saver { out, every: 15, count: Mutex::new(0), failed: Mutex::new(0) });
+    let saver = Arc::new(Saver { out, every: std::env::var("ADE_IPHONE_REPLAY_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(15), count: Mutex::new(0), failed: Mutex::new(0) });
     struct Shared(Arc<Saver>);
     impl FrameSink for Shared {
         fn frame(&self, b: PixelBuffer, a: u64) { self.0.frame(b, a) }
@@ -78,7 +80,7 @@ fn reproduz_gravacao() {
     let (mut i, mut units, mut decoded, mut gaps) = (0usize, 0u64, 0u64, 0u64);
     while i + 4 <= bytes.len() {
         let len = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
-        let pkt = &bytes[i + 4..i + 4 + len];
+        let Some(pkt) = bytes.get(i + 4..i + 4 + len) else { break };
         i += 4 + len;
         let before = dep.dropped;
         let pushed = dep.push(pkt);
@@ -97,14 +99,24 @@ fn reproduz_gravacao() {
         }
         if gate.on_unit(&unit, units) == GateAction::Decode {
             if let Some(d) = decoder.as_mut() {
-                d.decode(&unit, 0).unwrap();
+                d.decode(&unit, units).unwrap();
                 decoded += 1;
             }
         }
     }
+    if let Some(unit) = dep.flush() {
+        if gate.on_unit(&unit, units) == GateAction::Decode {
+            if let Some(d) = decoder.as_mut() {
+                d.decode(&unit, 0).unwrap();
+                decoded += 1;
+            }
+        }
+        units += 1;
+    }
     drop(decoder);
     eprintln!(
-        "[replay] {units} quadros montados, {decoded} decodificados, {gaps} perdas/descartes, {} recusados pelo VideoToolbox, tipos {:?}",
+        "[replay] {units} quadros montados, {decoded} decodificados, {gaps} perdas/descartes, {} fatias juntadas ao próprio quadro, {} recusados pelo VideoToolbox, tipos {:?}",
+        dep.continued_slices,
         saver.failed.lock().unwrap(),
         dep.packet_kinds()
     );

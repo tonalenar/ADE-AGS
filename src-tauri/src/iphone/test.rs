@@ -119,6 +119,15 @@ fn started_sem_tela_e_evento_desconhecido_nao_quebram() {
 
 // ── RTP / HEVC ──
 
+/// Manda o pacote e, se ele fechou um quadro, tira o quadro já (como o prazo da sessão faria).
+fn pf(d: &mut Depacketizer, pkt: &[u8]) -> Pushed {
+    let mut out = d.push(pkt);
+    if out.unit.is_none() {
+        out.unit = d.flush();
+    }
+    out
+}
+
 const SSRC: u32 = 0xd920_998c;
 
 /// Um pacote RTP com a extensão da Apple (perfil 0x9001, 1 palavra), como chega do aparelho.
@@ -135,6 +144,10 @@ fn rtp(seq: u16, ts: u32, marker: bool, payload: &[u8]) -> Vec<u8> {
 /// Um NAL de tipo `kind` com corpo `body` (cabeçalho de 2 bytes do HEVC).
 fn nal_of(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut n = vec![kind << 1, 1];
+    // Uma NAL de imagem começa pelo cabeçalho da fatia: `first_slice_segment_in_pic_flag` = 1 (quadro de uma fatia).
+    if kind <= 31 {
+        n.push(0x80);
+    }
     n.extend_from_slice(body);
     n
 }
@@ -180,25 +193,25 @@ fn junta_ap_com_parametros_e_idr_em_fragmentos_num_quadro() {
     let mut d = Depacketizer::default();
     let idr = nal_of(20, &[7u8; 3000]);
     let mut seq = 41817u16;
-    assert_eq!(d.push(&rtp(seq, 1000, false, &ap(&params()))), Pushed::default());
+    assert_eq!(pf(&mut d, &rtp(seq, 1000, false, &ap(&params()))), Pushed::default());
     let parts = fus(&idr, 3);
     let mut last = Pushed::default();
     for (i, part) in parts.iter().enumerate() {
         seq += 1;
-        last = d.push(&rtp(seq, 1000, i + 1 == parts.len(), part));
+        last = pf(&mut d, &rtp(seq, 1000, i + 1 == parts.len(), part));
     }
     let unit = last.unit.expect("quadro");
     assert!(!last.gap);
     assert!(unit.irap);
     assert_eq!(unit.nals, vec![idr.clone()]);
-    assert_eq!(unit.params, Some(ParamSets { vps: params()[0].clone(), sps: params()[1].clone(), pps: params()[2].clone() }));
+    assert_eq!(unit.params, Some(ParamSets { vps: params()[0].clone(), sps: params()[1].clone(), pps: params()[2].clone(), more_pps: Default::default() }));
     let avcc = unit.avcc();
     assert_eq!(&avcc[..4], &(idr.len() as u32).to_be_bytes());
     assert_eq!(&avcc[4..], &idr[..]);
 
     // O quadro seguinte (P, NAL simples) sai sem repetir os parâmetros.
     let p = nal_of(1, b"delta");
-    let next = d.push(&rtp(seq + 1, 1400, true, &p)).unit.unwrap();
+    let next = pf(&mut d, &rtp(seq + 1, 1400, true, &p)).unit.unwrap();
     assert_eq!((next.irap, next.params.is_none(), next.nals), (false, true, vec![p]));
 }
 
@@ -206,17 +219,17 @@ fn junta_ap_com_parametros_e_idr_em_fragmentos_num_quadro() {
 fn ignora_rtcp_outro_ssrc_e_pacote_repetido() {
     let mut d = Depacketizer::default();
     let sr = [0x80, 200, 0, 6, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
-    assert_eq!(d.push(&sr), Pushed::default());
+    assert_eq!(pf(&mut d, &sr), Pushed::default());
     let p = nal_of(1, b"a");
-    assert!(d.push(&rtp(10, 1, true, &p)).unit.is_some());
+    assert!(pf(&mut d, &rtp(10, 1, true, &p)).unit.is_some());
     // Repetido: nada.
-    assert_eq!(d.push(&rtp(10, 1, true, &p)), Pushed::default());
+    assert_eq!(pf(&mut d, &rtp(10, 1, true, &p)), Pushed::default());
     // Outro SSRC: nada.
     let mut other = rtp(11, 2, true, &p);
     other[8] ^= 0xff;
-    assert_eq!(d.push(&other), Pushed::default());
+    assert_eq!(pf(&mut d, &other), Pushed::default());
     // O próximo do nosso SSRC segue sem salto.
-    let next = d.push(&rtp(11, 2, true, &p));
+    let next = pf(&mut d, &rtp(11, 2, true, &p));
     assert!(!next.gap && next.unit.is_some());
 }
 
@@ -225,14 +238,14 @@ fn perda_no_meio_do_quadro_descarta_o_quadro_e_avisa() {
     let mut d = Depacketizer::default();
     let unit = nal_of(1, &[3u8; 900]);
     let parts = fus(&unit, 3);
-    d.push(&rtp(100, 5, false, &parts[0]));
+    pf(&mut d, &rtp(100, 5, false, &parts[0]));
     // Falta o 101.
-    let out = d.push(&rtp(102, 5, true, &parts[2]));
+    let out = pf(&mut d, &rtp(102, 5, true, &parts[2]));
     assert!(out.gap);
     assert_eq!(out.unit, None);
     // O quadro seguinte, inteiro, sai.
     let p = nal_of(1, b"ok");
-    let next = d.push(&rtp(103, 6, true, &p));
+    let next = pf(&mut d, &rtp(103, 6, true, &p));
     assert!(!next.gap);
     assert_eq!(next.unit.unwrap().nals, vec![p]);
 }
@@ -240,9 +253,9 @@ fn perda_no_meio_do_quadro_descarta_o_quadro_e_avisa() {
 #[test]
 fn perda_na_fronteira_descarta_o_quadro_novo_por_cautela() {
     let mut d = Depacketizer::default();
-    d.push(&rtp(1, 10, true, &nal_of(1, b"a")));
+    pf(&mut d, &rtp(1, 10, true, &nal_of(1, b"a")));
     // O 2 e o 3 se perderam; o 4 já é de outro horário e pode ter perdido o começo.
-    let out = d.push(&rtp(4, 20, true, &nal_of(1, b"b")));
+    let out = pf(&mut d, &rtp(4, 20, true, &nal_of(1, b"b")));
     assert!(out.gap);
     assert_eq!(out.unit, None);
 }
@@ -252,10 +265,10 @@ fn quadro_sem_marcador_e_descartado_quando_o_proximo_comeca() {
     let mut d = Depacketizer::default();
     let unit = nal_of(1, &[3u8; 600]);
     let parts = fus(&unit, 2);
-    d.push(&rtp(1, 10, false, &parts[0]));
+    pf(&mut d, &rtp(1, 10, false, &parts[0]));
     // O segundo fragmento chegou sem o marcador (e sem o fim do FU): o quadro 20 começa.
     let p = nal_of(1, b"novo");
-    let out = d.push(&rtp(2, 20, true, &p));
+    let out = pf(&mut d, &rtp(2, 20, true, &p));
     assert!(!out.gap);
     assert_eq!(out.unit.unwrap().nals, vec![p]);
 }
@@ -264,8 +277,8 @@ fn quadro_sem_marcador_e_descartado_quando_o_proximo_comeca() {
 fn sequencia_que_vira_no_zero_nao_e_perda() {
     let mut d = Depacketizer::default();
     let p = nal_of(1, b"a");
-    d.push(&rtp(65535, 1, true, &p));
-    let out = d.push(&rtp(0, 2, true, &p));
+    pf(&mut d, &rtp(65535, 1, true, &p));
+    let out = pf(&mut d, &rtp(0, 2, true, &p));
     assert!(!out.gap && out.unit.is_some());
 }
 
@@ -278,18 +291,18 @@ fn padding_e_csrc_sao_respeitados() {
     pkt.extend_from_slice(&[1, 2, 3, 4]); // 1 CSRC
     pkt.extend_from_slice(&p);
     pkt.extend_from_slice(&[0, 0, 3]); // 3 bytes de padding
-    assert_eq!(d.push(&pkt).unit.unwrap().nals, vec![p]);
+    assert_eq!(pf(&mut d, &pkt).unit.unwrap().nals, vec![p]);
 }
 
 #[test]
 fn pacote_curto_ou_ap_quebrado_nao_derruba() {
     let mut d = Depacketizer::default();
-    assert_eq!(d.push(&[0x80, 100, 0]), Pushed::default());
+    assert_eq!(pf(&mut d, &[0x80, 100, 0]), Pushed::default());
     let mut broken = ap(&params());
     broken.truncate(6);
-    assert_eq!(d.push(&rtp(1, 1, true, &broken)).unit, None);
+    assert_eq!(pf(&mut d, &rtp(1, 1, true, &broken)).unit, None);
     // Ainda funciona depois.
-    assert!(d.push(&rtp(2, 2, true, &nal_of(1, b"x"))).unit.is_some());
+    assert!(pf(&mut d, &rtp(2, 2, true, &nal_of(1, b"x"))).unit.is_some());
 }
 
 // ── Espera do quadro-chave ──
@@ -543,7 +556,7 @@ fn paci(ctype: u8, inner_body: &[u8], phes: &[u8]) -> Vec<u8> {
 fn pacote_paci_com_nal_simples_entra_no_quadro_em_vez_de_sumir() {
     let mut d = Depacketizer::default();
     // Um quadro P (tipo 1) inteiro, embrulhado num PACI com 3 bytes de extensão.
-    let out = d.push(&rtp(1, 10, true, &paci(1, b"delta", &[9, 9, 9])));
+    let out = pf(&mut d, &rtp(1, 10, true, &paci(1, b"\x80delta", &[9, 9, 9])));
     let unit = out.unit.expect("o quadro do PACI tem de sair");
     assert_eq!(unit.nals, vec![nal_of(1, b"delta")]);
     assert_eq!(d.packet_kinds().get(&50), Some(&1));
@@ -555,9 +568,9 @@ fn pacote_paci_com_fragmento_monta_o_nal() {
     let unit = nal_of(1, &[5u8; 900]);
     let parts = fus(&unit, 3);
     // O primeiro fragmento vem embrulhado num PACI (sem o cabeçalho de 2 bytes do FU, que o PACI reaproveita).
-    d.push(&rtp(1, 20, false, &paci(nal::FU, &parts[0][2..], &[])));
-    d.push(&rtp(2, 20, false, &parts[1]));
-    let out = d.push(&rtp(3, 20, true, &parts[2]));
+    pf(&mut d, &rtp(1, 20, false, &paci(nal::FU, &parts[0][2..], &[])));
+    pf(&mut d, &rtp(2, 20, false, &parts[1]));
+    let out = pf(&mut d, &rtp(3, 20, true, &parts[2]));
     assert_eq!(out.unit.unwrap().nals, vec![unit]);
 }
 
@@ -567,7 +580,7 @@ fn tipo_de_pacote_desconhecido_vira_quadro_danificado_e_nao_some_calado() {
     let mut weird = vec![60 << 1, 1];
     weird.extend_from_slice(b"???");
     // O pacote estranho fecha o quadro: não sai (danificado) e conta como descartado.
-    assert_eq!(d.push(&rtp(1, 30, true, &weird)).unit, None);
+    assert_eq!(pf(&mut d, &rtp(1, 30, true, &weird)).unit, None);
     assert_eq!(d.dropped, 1);
 }
 
@@ -670,4 +683,133 @@ fn com_quadros_demais_presos_solta_os_mais_velhos_mesmo_em_uso() {
     let plan = release_plan(&[true; 20], 16);
     assert_eq!(plan.release, vec![0, 1, 2, 3]);
     assert_eq!(plan.forced, 4);
+}
+
+// ── Quadros com várias fatias ──
+
+/// Uma fatia (NAL de imagem) com o `first_slice_segment_in_pic_flag` dado.
+fn slice(kind: u8, first: bool, body: &[u8]) -> Vec<u8> {
+    let mut n = vec![kind << 1, 1, if first { 0x80 } else { 0x00 }];
+    n.extend_from_slice(body);
+    n
+}
+
+#[test]
+fn quadro_com_duas_fatias_marcadas_vira_um_quadro_so() {
+    let mut d = Depacketizer::default();
+    let a = slice(1, true, b"topo");
+    let b = slice(1, false, b"base");
+    // O aparelho marca o fim de cada fatia; as duas são do mesmo quadro (mesmo horário).
+    assert_eq!(d.push(&rtp(1, 100, true, &a)).unit, None);
+    assert_eq!(d.push(&rtp(2, 100, true, &b)).unit, None);
+    // O quadro sai quando o próximo começa (ou no `flush` por prazo), com as duas fatias.
+    let next = slice(1, true, b"outro");
+    let out = d.push(&rtp(3, 200, true, &next));
+    assert_eq!(out.unit.unwrap().nals, vec![a, b]);
+    assert_eq!(d.flush().unwrap().nals, vec![next]);
+    assert_eq!(d.continued_slices, 1);
+}
+
+#[test]
+fn fatia_do_mesmo_quadro_depois_do_prazo_nao_vira_quadro_sozinha() {
+    let mut d = Depacketizer::default();
+    d.push(&rtp(1, 100, true, &slice(1, true, b"a")));
+    assert!(d.flush().is_some());
+    // A segunda fatia chegou depois do prazo: o quadro já foi; ela sozinha não pode ir ao decodificador.
+    assert_eq!(d.push(&rtp(2, 100, true, &slice(1, false, b"b"))).unit, None);
+    assert_eq!(d.flush(), None);
+    assert_eq!(d.dropped, 1);
+}
+
+#[test]
+fn flush_sem_quadro_pendente_nao_devolve_nada() {
+    let mut d = Depacketizer::default();
+    assert_eq!(d.flush(), None);
+    assert!(!d.has_pending());
+}
+
+#[test]
+fn guarda_todos_os_pps_pelo_id_e_o_decodificador_recebe_todos() {
+    // ue(v): id 0 = bit "1"; id 1 = bits "010".
+    let pps0 = vec![nal::PPS << 1, 1, 0b1000_0000, 0xAA];
+    let pps1 = vec![nal::PPS << 1, 1, 0b0100_0000, 0xBB];
+    assert_eq!(pps_id(&pps0), Some(0));
+    assert_eq!(pps_id(&pps1), Some(1));
+    let mut d = Depacketizer::default();
+    let mut sets = params();
+    sets.push(pps1.clone());
+    sets[2] = pps0.clone();
+    pf(&mut d, &rtp(1, 10, false, &ap(&sets)));
+    let unit = pf(&mut d, &rtp(2, 10, true, &nal_of(20, b"idr"))).unit.unwrap();
+    let p = unit.params.unwrap();
+    assert_eq!(p.all_pps(), vec![pps0.clone(), pps1.clone()]);
+    // O mesmo PPS 0 de novo não muda nada; um PPS 0 diferente substitui o antigo.
+    let mut d2 = Depacketizer::default();
+    pf(&mut d2, &rtp(1, 10, false, &ap(&sets)));
+    let _ = pf(&mut d2, &rtp(2, 10, true, &nal_of(20, b"idr")));
+    pf(&mut d2, &rtp(3, 20, false, &ap(&[pps0.clone()])));
+    assert!(pf(&mut d2, &rtp(4, 20, true, &nal_of(1, b"p"))).unit.unwrap().params.is_none());
+}
+
+// ── Estresse: quadros grandes (rolagem rápida) ──
+
+#[test]
+fn quadro_de_200_kb_em_200_fragmentos_volta_identico() {
+    let mut d = Depacketizer::default();
+    let body: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let unit = nal_of(1, &body);
+    let parts = fus(&unit, 200);
+    let mut seq = 65_400u16; // passa pela volta do número de sequência no meio do quadro
+    let mut out = Pushed::default();
+    for (i, part) in parts.iter().enumerate() {
+        out = pf(&mut d, &rtp(seq, 777, i + 1 == parts.len(), part));
+        assert!(!out.gap);
+        seq = seq.wrapping_add(1);
+    }
+    let got = out.unit.expect("quadro");
+    assert_eq!(got.nals.len(), 1);
+    assert_eq!(got.nals[0], unit, "o NAL remontado difere do original");
+    let avcc = got.avcc();
+    assert_eq!(&avcc[..4], &(unit.len() as u32).to_be_bytes());
+    assert_eq!(avcc.len(), unit.len() + 4);
+}
+
+#[test]
+fn varios_quadros_grandes_seguidos_saem_inteiros_e_na_ordem() {
+    let mut d = Depacketizer::default();
+    let mut seq = 1u16;
+    for k in 0..20u32 {
+        let size = 50_000 + (k as usize) * 7_500;
+        let body: Vec<u8> = (0..size).map(|i| (i as u32 ^ k) as u8).collect();
+        let unit = nal_of(1, &body);
+        let parts = fus(&unit, size.div_ceil(1150));
+        let mut out = Pushed::default();
+        for (i, part) in parts.iter().enumerate() {
+            out = pf(&mut d, &rtp(seq, 1000 + k * 1600, i + 1 == parts.len(), part));
+            seq = seq.wrapping_add(1);
+        }
+        assert_eq!(out.unit.unwrap().nals, vec![unit], "quadro {k}");
+    }
+}
+
+#[test]
+fn datagramas_grandes_passam_pelo_pipe_sem_corte() {
+    let mut bytes = Vec::new();
+    let big: Vec<u8> = (0..65_000u32).map(|i| i as u8).collect();
+    for _ in 0..50 {
+        bytes.extend(frame(2, &big));
+    }
+    // Um leitor que entrega poucos bytes por vez (como um pipe cheio).
+    struct Trickle(Cursor<Vec<u8>>);
+    impl std::io::Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(777);
+            self.0.read(&mut buf[..n])
+        }
+    }
+    let mut r = Trickle(Cursor::new(bytes));
+    for _ in 0..50 {
+        assert_eq!(read_msg(&mut r).unwrap(), Some(HelperMsg::Datagram(big.clone())));
+    }
+    assert_eq!(read_msg(&mut r).unwrap(), None);
 }
