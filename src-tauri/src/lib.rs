@@ -8,6 +8,7 @@ mod canal;
 mod canvas;
 mod chat;
 mod compare;
+pub mod computer_use;
 mod app;
 mod bus;
 mod database;
