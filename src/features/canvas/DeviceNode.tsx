@@ -6,6 +6,7 @@ import { NodeResizer, Position } from "@xyflow/react";
 import { CordPort } from "./cords";
 import { Button, CloseIcon } from "neogestify-ui-components";
 import { AlertaToast } from "@/shared/ui/alerts";
+import { RecordingButton } from "@/features/screenRecording/RecordingButton";
 
 import { PHONE_MIN, type CanvasPortal } from "./board";
 import { NOTE_HEADER_H } from "./geometry";
@@ -273,6 +274,7 @@ export const DeviceNode = memo(function DeviceNode({ id, portal, links, selected
             {list?.avds.map((a) => <option key={a} value={a}>{a}</option>)}
           </PopupSelect>
         )}
+        <RecordingButton surface="android" target={chosen ?? ""} disabled={!chosen} titlePrefix={portal.name} />
       </div>
 
       {/* La pantalla. `nowheel nopan`: dentro de ella, arrastrar es deslizar y no mover el canvas. */}

@@ -361,6 +361,16 @@ the browser tab to the front, so the user sees what you are looking at.",
         required: &[],
     },
     BrowserTool {
+        name: "browser_record",
+        op: "record",
+        description: "Record this browser session locally as timestamped PNG frames (default 2 fps, at most 3 minutes or 128 MB). Use action=start before the interactions you want to inspect, status to see progress, and stop to get the manifest path. Recording never uploads frames automatically; if you later ask an agent to interpret them, the usual provider data rules apply.",
+        properties: || json!({
+            "action": { "type": "string", "enum": ["start", "status", "stop"] },
+            "interval_ms": { "type": "integer", "description": "Time between frames, 250–5000 ms (default 500)." },
+        }),
+        required: &["action"],
+    },
+    BrowserTool {
         name: "browser_drag",
         op: "drag",
         description: "Drag one element onto another (pointer events plus HTML drag events, so sortable lists and \
@@ -619,6 +629,9 @@ const DEVICE_TOOLS: &[DeviceTool] = &[
     DeviceTool { name: "device_list", dispatch: "device.list", read_only: true },
     DeviceTool { name: "device_shot", dispatch: "device.shot", read_only: true },
     DeviceTool { name: "device_action", dispatch: "device.act", read_only: false },
+    DeviceTool { name: "screen_recording_start", dispatch: "recording.start", read_only: false },
+    DeviceTool { name: "screen_recording_status", dispatch: "recording.status", read_only: true },
+    DeviceTool { name: "screen_recording_stop", dispatch: "recording.stop", read_only: false },
 ];
 
 /// O que um relatório de `act` quer dizer, igual para as duas tools (e para o `browser_act`).
@@ -699,6 +712,27 @@ fn device_schemas() -> Vec<Value> {
                 "key": { "type": "string", "description": "A supported keyboard key." },
                 "button": { "type": "string", "description": "A supported physical button or iOS system gesture." }
             }, "required": ["name", "action"] },
+        }),
+        json!({
+            "name": "screen_recording_start",
+            "description": "Start a local frame recording for a reachable iOS or Android device, or the Mac desktop. Frames are timestamped PNGs under the ADE data folder; recording never uploads them automatically. If you later ask an agent to interpret a frame, the usual provider data rules apply. For desktop, the person must approve before the first capture. Stop after the task and inspect the returned manifest path. Browser tabs use `browser_record`.",
+            "inputSchema": { "type": "object", "properties": {
+                "surface": { "type": "string", "enum": ["ios", "android", "desktop"], "description": "The screen to capture." },
+                "target": { "type": "string", "description": "Device name or id from `device_list`; omit for desktop." },
+                "interval_ms": { "type": "integer", "description": "Milliseconds between frames (250–5000; default 500)." }
+            }, "required": ["surface"] },
+        }),
+        json!({
+            "name": "screen_recording_status",
+            "description": "Read the active local screen recording status and frame count. Returns null when no session is active.",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] },
+        }),
+        json!({
+            "name": "screen_recording_stop",
+            "description": "Stop the local screen recording and return the manifest path, frame count, duration and size. It never uploads the images automatically.",
+            "inputSchema": { "type": "object", "properties": {
+                "id": { "type": "string", "description": "Optional session id returned by `screen_recording_start`." }
+            }, "required": [] },
         }),
     ]
 }

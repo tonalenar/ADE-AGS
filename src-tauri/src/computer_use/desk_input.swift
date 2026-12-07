@@ -1,5 +1,5 @@
 // Entrada do computer use do Mac: tudo local, sem rede, sem imprimir nada além do pedido.
-// check | bounds | click x y | scroll dy | type texto
+// check | screen-check | bounds | click x y | scroll dy | type texto
 import Foundation
 import CoreGraphics
 import ApplicationServices
@@ -9,6 +9,8 @@ func post(_ e: CGEvent?) { e?.post(tap: .cghidEventTap) }
 switch a[1] {
 case "check":
     if !AXIsProcessTrusted() { exit(3) }
+    if !CGPreflightScreenCaptureAccess() { exit(4) }
+case "screen-check":
     if !CGPreflightScreenCaptureAccess() { exit(4) }
 case "bounds":
     let r = CGDisplayBounds(CGMainDisplayID())

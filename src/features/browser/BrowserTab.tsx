@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Alert, ArrowLeftIcon, ArrowRightIcon, Button, CloseIcon, TextArea, TrashIcon } from "neogestify-ui-components";
+import { AlertaToast } from "@/shared/ui/alerts";
 
 import {
   BugIcon, DevicesIcon, DotsIcon, ExternalIcon, GlobeIcon, PenIcon, PickIcon, RefreshIcon, SendIcon,
@@ -15,7 +16,7 @@ import { pasteIntoTab } from "@/features/terminal/terminalRegistry";
 
 import pickerScript from "./picker.ts?script";
 import runtimeScript from "./page/runtime.ts?script";
-import { registerBrowserHost } from "./agentBridge";
+import { captureBrowserRecordingFrame, registerBrowserHost } from "./agentBridge";
 import type { DeviceSpec } from "./devices";
 import { newMarkId, rememberMarks } from "./markStore";
 import { highlightAgent } from "./agentHighlight";
@@ -31,6 +32,9 @@ import { DebugPanel, MIN_PANEL, type DebugTab } from "./debug/DebugPanel";
 import { appendBatch, clearNetwork, currentCounts, EMPTY_LOG, startDocument } from "./debugLog";
 import { useDebugStore } from "./debugStore";
 import { DeviceBar } from "./DeviceBar";
+import { RecordingButton } from "@/features/screenRecording/RecordingButton";
+import { screenRecordingStop } from "@/features/screenRecording/ipc";
+import { ensureScreenRecordingEvents, useScreenRecordingStore } from "@/features/screenRecording/store";
 import { previewDetectServers, previewResolve, previewSaveCapture, previewSetRecording, type PreviewTarget } from "./ipc";
 import { PageChannel, type LoadState } from "./pageChannel";
 import { isPageMessage, type AppMessage, type PageMessage, type PickedElement, type SimpleAppMessage } from "./protocol";
@@ -108,6 +112,9 @@ export function BrowserTab({ view, active, device = null }: {
   const tabs = useTabsStore((s) => s.tabs);
   const activeTabId = useTabsStore((s) => s.activeTabId);
   const activateTab = useTabsStore((s) => s.activateTab);
+  const recordingId = useScreenRecordingStore((s) => s.active?.surface === "browser" && s.active.target === view.id ? s.active.id : null);
+  const recordingState = useScreenRecordingStore((s) => s.active?.surface === "browser" && s.active.target === view.id ? s.active.state : null);
+  const recordingInterval = useScreenRecordingStore((s) => s.active?.surface === "browser" && s.active.target === view.id ? s.active.intervalMs : 500);
   // Solo agentes: a una terminal `bash` no se le manda lo que marcaste — no lo lee nadie,
   // se pegaría como texto en un prompt de shell.
   // Num navegador do canvas, os agentes ligados a ele por corda vêm primeiro e um deles é o destino
@@ -124,6 +131,8 @@ export function BrowserTab({ view, active, device = null }: {
   const real = !!view.realChrome;
   const realRef = useRef(real);
   realRef.current = real;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const viewRealRef = useRef(view.realChrome);
   viewRealRef.current = view.realChrome;
   const [error, setError] = useState<string | null>(null);
@@ -151,6 +160,45 @@ export function BrowserTab({ view, active, device = null }: {
   const [savingCapture, setSavingCapture] = useState(false);
   const annotation = useAnnotationSession();
   const errors = useDebugStore((s) => currentCounts(s.logs[view.id] ?? EMPTY_LOG).errors);
+
+  useEffect(() => { void ensureScreenRecordingEvents(); }, []);
+
+  // Captura só enquanto esta vista está selecionada e a janela está visível. Os pedidos
+  // são sequenciais para que uma captura lenta nunca se sobreponha à próxima.
+  useEffect(() => {
+    if (!recordingId || recordingState !== "recording") return;
+    let stopped = false;
+    let failures = 0;
+    let timer: number | undefined;
+    const frame = async () => {
+      if (stopped) return;
+      const startedAt = performance.now();
+      if (!activeRef.current || document.visibilityState !== "visible") {
+        timer = window.setTimeout(() => void frame(), recordingInterval);
+        return;
+      }
+      try {
+        await captureBrowserRecordingFrame(view.id, recordingId);
+        failures = 0;
+      } catch (error) {
+        failures += 1;
+        if (failures >= 3) {
+          try {
+            await screenRecordingStop(recordingId);
+            useScreenRecordingStore.getState().setActive(null);
+          } catch { /* a pessoa ou o agente pode ter encerrado enquanto a captura falhava */ }
+          void AlertaToast(t("screenRecording.title"), `A gravação do navegador foi encerrada após falhas de captura: ${String(error)}`, "error", 7000);
+          return;
+        }
+      }
+      if (!stopped) timer = window.setTimeout(() => void frame(), Math.max(0, recordingInterval - (performance.now() - startedAt)));
+    };
+    void frame();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [recordingId, recordingState, recordingInterval, active, t, view.id]);
   const root = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const iframe = useRef<HTMLIFrameElement>(null);
@@ -384,6 +432,20 @@ export function BrowserTab({ view, active, device = null }: {
       useViewTabsStore.getState().activateView(view.id);
       const frozen = await freezePage(page, frame);
       return previewSaveCapture(await canvasToPng(frozen.canvas), tag);
+    },
+    recordingScreenshot: async () => {
+      if (!activeRef.current || document.visibilityState !== "visible") {
+        throw new Error("A aba do navegador não está visível; a captura foi pausada.");
+      }
+      if (realRef.current) {
+        return previewSaveCapture(await canvasToPng((await realBrowserShot(view.id)).canvas), `gravacao-${view.id}`);
+      }
+      const page = iframe.current;
+      const frame = column.current;
+      if (!page || !frame) throw new Error("A página ainda não está carregada.");
+      // Diferente da foto sob demanda, não ativa a vista: a sessão não rouba o foco de outra aba.
+      const frozen = await freezePage(page, frame);
+      return previewSaveCapture(await canvasToPng(frozen.canvas), `gravacao-${view.id}`);
     },
     visualShot: async (region, marks) => {
       if (realRef.current) {
@@ -879,6 +941,7 @@ export function BrowserTab({ view, active, device = null }: {
         onClick={() => openUrl(address).catch(console.error)}>
         <ExternalIcon className="w-4 h-4 stroke-2" />
       </ToolButton>
+      <RecordingButton surface="browser" target={view.id} disabled={!target && !real} />
     </>
   );
 
@@ -942,6 +1005,7 @@ export function BrowserTab({ view, active, device = null }: {
           <DeviceBar
             viewport={viewport}
             touch={touch}
+            viewId={view.id}
             onChange={setViewport}
             onTouch={(on) => { setTouch(on).catch(console.error); }}
             onClose={() => { setViewport(null); setTouch(false).catch(console.error); }}

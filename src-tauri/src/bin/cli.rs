@@ -155,6 +155,12 @@ DISPOSITIVOS DO CANVAS — um Android (emulador ou telefone, por adb) ou um simu
   Aparelhos do painel do modo chat (id chat:<udid|serial>) também aparecem em `devices`, para qualquer aba;
   sem a chave \"Permitir que agentes controlem dispositivos\" da pessoa, só shot e tree
 
+GRAVAÇÃO DE TELA — quadros PNG locais com timestamps (não é vídeo MP4)
+  recording start --surface ios|android|desktop [--target <id>] [--interval-ms 500]
+  recording status                            Sessão, quadros, duração e manifesto local
+  recording stop [<id>]                       Encerra e devolve o manifesto para análise
+  Para abas do navegador, use a tool `browser_record` (start, status, stop)
+
 PORTAIS DO CANVAS — navegadores conectados a este terminal (orquestrador: os da equipe)
   portals                                     Os portais que você controla, cada um com seu estado: pronto, carregando, sem runtime,
                                               oculto (janela escondida ou nó fora de vista), verificação anti-robô ou sem resposta (+ dica do que fazer)
@@ -417,9 +423,9 @@ const MCP_TOOLS_HELP: &str = "\
 FERRAMENTAS MCP (o que `ags mcp` oferece; gerado de ipc/mcp.rs e forge/tools.rs)
   Navegador: browser_navigate, browser_pick, browser_marked, browser_snapshot, browser_click,
     browser_act, browser_type, browser_press, browser_select, browser_describe, browser_screenshot,
-    browser_drag, browser_upload, browser_mock, browser_dialogs, browser_hover, browser_scroll,
-    browser_wait, browser_history, browser_resize, browser_layout, browser_console, browser_network,
-    browser_storage, browser_cookies, browser_performance, browser_eval
+    browser_record, browser_drag, browser_upload, browser_mock, browser_dialogs, browser_hover,
+    browser_scroll, browser_wait, browser_history, browser_resize, browser_layout, browser_console,
+    browser_network, browser_storage, browser_cookies, browser_performance, browser_eval
   Orquestração da frota: gemini_desktop_status, gemini_desktop_consult, gemini_desktop_result,
     agent_roster, run_plan, task_add, task_handoff, task_status, task_result, run_await, fact_add,
     facts_read, fact_read, task_reroute, task_cancel
@@ -437,7 +443,8 @@ FERRAMENTAS MCP (o que `ags mcp` oferece; gerado de ipc/mcp.rs e forge/tools.rs)
     design_artboard_duplicate, design_artboard_delete, design_comment_add, design_comment_resolve,
     design_note_add
   Computer use: sim_act, desk_act
-  Dispositivos: device_list, device_shot, device_action
+  Dispositivos: device_list, device_shot, device_action, screen_recording_start,
+    screen_recording_status, screen_recording_stop
   Perguntas à pessoa: ask_user
   Permissão: approve_tool_use
 ";
@@ -846,13 +853,13 @@ impl CliError {
     }
 }
 
-/// Agrega `from` a los comandos `peer.*`, `note.*`, `portal.*`, `notify.*`, `role.*`, `floor.*`, `routine.*`, `say.*` y `recall.*` a partir de `ADE_TAB_ID`, salvo que ya venga.
+/// Agrega `from` aos comandos que precisam identificar a aba chamadora, salvo quando ela já vem do ambiente.
 /// Em `memory.*` e `swarm.*` o `from` e a `session` vêm só do ambiente que o app injetou no PTY.
 /// Os comandos que levam quem chama (`from`). O `tab create` o leva para achar o terminal do painel da
 /// conversa do chat que pede um shell (`ADE_TAB_ID=thread:<id>`); o resto do grupo `tab` já diz o destino
 /// pelo id da aba. Pura.
 fn takes_caller(command: &str) -> bool {
-    const GROUPS: [&str; 17] = ["peer.", "team.", "note.", "portal.", "device.", "sim.", "desk.", "notify.", "role.", "floor.", "routine.", "say.", "recall.", "memory.", "design.", "swarm.", "events."];
+    const GROUPS: [&str; 18] = ["peer.", "team.", "note.", "portal.", "device.", "recording.", "sim.", "desk.", "notify.", "role.", "floor.", "routine.", "say.", "recall.", "memory.", "design.", "swarm.", "events."];
     command == "tab.create" || GROUPS.iter().any(|g| command.starts_with(g))
 }
 
@@ -870,7 +877,7 @@ fn with_caller(command: &str, mut parsed: Value) -> Value {
 }
 
 fn caller_from(command: &str, parsed: &mut Value, tab: Option<String>, session: Option<String>) {
-    if command.starts_with("memory.") || command.starts_with("swarm.") || command.starts_with("sim.") || command.starts_with("desk.") {
+    if command.starts_with("memory.") || command.starts_with("swarm.") || command.starts_with("sim.") || command.starts_with("desk.") || command.starts_with("recording.") {
         if let Some(map) = parsed.as_object_mut() {
             map.remove("from");
             map.remove("mission");
@@ -1098,6 +1105,8 @@ fn positionals(command: &str) -> &'static [&'static str] {
         "device.clipboard" => &["name", "text"],
         "device.say" => &["name", "text"],
         "device.tap" | "device.swipe" => &["name"],
+        "recording.start" => &[],
+        "recording.stop" => &["id"],
         "portal.scroll" | "portal.wait" | "portal.snapshot" | "portal.screenshot" | "portal.console"
         | "portal.layout" | "portal.reset" => &["name"],
         _ => &[],

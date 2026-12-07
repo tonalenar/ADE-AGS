@@ -149,22 +149,31 @@ mod mac {
     /// A foto da tela num PNG temporário: o último quadro do espelho (sem as bordas do vídeo); sem quadro, a do
     /// `devicectl` (pública, ~1 s).
     pub fn screenshot(app: &AppHandle, device: &str) -> Result<String, String> {
-        let started = std::time::Instant::now();
         let dir = std::env::temp_dir().join("ade-iphone");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("shot-{}.png", crate::util::now_ts_ms()));
+        screenshot_to(app, device, &path)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Captura diretamente no caminho informado, para consumidores concorrentes usarem nomes únicos.
+    pub fn screenshot_to(app: &AppHandle, device: &str, path: &std::path::Path) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         if let Ok(r) = ready(app, device) {
             if let Some((mut data, w, h)) = r.presenter.snapshot() {
                 if crate::computer_use::png_from_bgra(&mut data, w, h, &path).is_ok() {
                     eprintln!("[iphone] foto do agente: fonte=espelho duração={} ms", started.elapsed().as_millis());
-                    return Ok(path.to_string_lossy().into_owned());
+                    return Ok(());
                 }
             }
         }
         let identifier = model::physical_identifier(device).ok_or("Esse não é um aparelho físico do CoreDevice.")?;
-        capture_devicectl(identifier, &path)?;
+        capture_devicectl(identifier, path)?;
         eprintln!("[iphone] foto do agente: fonte=devicectl duração={} ms", started.elapsed().as_millis());
-        Ok(path.to_string_lossy().into_owned())
+        Ok(())
     }
 
     /// Foto do iPhone para o computer use. Abre uma sessão silenciosa quando necessário, mas só usa o quadro se
@@ -223,6 +232,7 @@ mod none {
     pub fn gesture(_: &AppHandle, _: &str, _: &str) -> Result<(), String> { Err(NO.into()) }
     pub fn button_state(_: &AppHandle, _: &str, _: &str, _: bool) -> Result<(), String> { Err(NO.into()) }
     pub fn screenshot(_: &AppHandle, _: &str) -> Result<String, String> { Err(NO.into()) }
+    pub fn screenshot_to(_: &AppHandle, _: &str, _: &std::path::Path) -> Result<(), String> { Err(NO.into()) }
     pub fn screenshot_for_computer_use(_: &AppHandle, _: &str, _: &std::path::Path) -> Result<ComputerUseScreenshot, String> { Err(NO.into()) }
 }
 

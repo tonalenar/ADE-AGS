@@ -48,6 +48,7 @@ pub(crate) mod iphone;
 mod sim_host;
 mod routines;
 mod runs;
+mod screen_recording;
 mod scm;
 mod session;
 mod skills;

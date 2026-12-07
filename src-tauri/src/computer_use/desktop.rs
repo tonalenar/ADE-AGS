@@ -199,6 +199,36 @@ pub(crate) fn audit_decided(db: &DbConnection, call: &str, outcome: Outcome, by:
     }
 }
 
+/// Pede consentimento antes de uma gravação local da tela do Mac iniciada por agente.
+/// A gravação não consulta o Jev nem envia os quadros a um provedor.
+pub(crate) fn authorize_recording(app: &AppHandle, db: DbConnection, from: &str) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("A gravação de Computer Use do desktop está disponível no macOS.".into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    match input(&["screen-check"], deadline)?.status.code() {
+        Some(0) => {}
+        Some(4) => return Err(Failure::ScreenRecordingPermission.message().into()),
+        _ => return Err("Não consegui verificar as permissões de gravação de tela do Mac.".into()),
+    }
+    let question = "Um agente quer gravar localmente a tela principal do Mac por até 3 minutos. A ADE guarda quadros PNG e horários em ~/.ags/recordings e não os envia automaticamente; se você pedir que um agente interprete os quadros, valem as regras de dados do provedor usado. Autorizar esta sessão?";
+    if ask_audited(
+        app,
+        &db,
+        from,
+        "computer_use:desktop.recording",
+        question,
+        [GRANT, DENY],
+        GRANT,
+        deadline,
+        None,
+    )? {
+        Ok(())
+    } else {
+        Err("A pessoa não autorizou a gravação do desktop; nenhuma captura foi feita.".into())
+    }
+}
+
 struct DeskSurface {
     db: DbConnection,
     app: AppHandle,

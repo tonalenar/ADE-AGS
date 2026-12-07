@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button, CloseIcon, Tooltip } from "neogestify-ui-components";
 
 import { RotateIcon } from "@/app/icons";
+import { RecordingButton } from "@/features/screenRecording/RecordingButton";
 
 import { breakpointOf, clampViewport, presetOf, rotate, VIEWPORT_PRESETS, type Viewport } from "./viewport";
 
@@ -41,8 +42,9 @@ function SideInput({ value, label, onCommit }: { value: number; label: string; o
 }
 
 /** La barra del modo responsive: tamaño exacto, presets, orientación y breakpoints. */
-export function DeviceBar({ viewport, touch, onChange, onTouch, onClose }: {
+export function DeviceBar({ viewport, touch, viewId, onChange, onTouch, onClose }: {
   viewport: Viewport;
+  viewId: string;
   /** Está emulando una pantalla táctil. */
   touch: boolean;
   onChange: (viewport: Viewport) => void;
@@ -119,6 +121,8 @@ export function DeviceBar({ viewport, touch, onChange, onTouch, onClose }: {
       </div>
 
       <div className="flex-1" />
+
+      <RecordingButton surface="browser" target={viewId} />
 
       <Tooltip content={t("browser.viewport.exit")} placement="bottom">
         <Button variant="icon" onClick={onClose} aria-label={t("browser.viewport.exit")}

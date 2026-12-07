@@ -182,8 +182,17 @@ pub mod ops {
         let dir = std::env::temp_dir().join("ade-simulator");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file = dir.join(format!("{}-{}.png", &udid[..udid.len().min(8)], crate::util::now_ts_ms()));
+        screenshot_to(udid, &file)?;
+        Ok(file.to_string_lossy().into_owned())
+    }
+
+    /// Captura diretamente no caminho informado, para consumidores concorrentes usarem nomes únicos.
+    pub fn screenshot_to(udid: &str, file: &std::path::Path) -> Result<(), String> {
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
         let path = file.to_string_lossy().into_owned();
         simctl(&["io", udid, "screenshot", &path])?;
-        Ok(path)
+        Ok(())
     }
 }

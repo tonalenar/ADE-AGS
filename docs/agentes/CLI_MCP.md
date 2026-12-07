@@ -32,7 +32,7 @@
 - A saída é sempre uma linha JSON no stdout; ajuda e erros de uso vão para o stderr.
 
 ## Grupos de comando
-`tab`, `peer(s)`, `portal(s)`/`open`, `say`/`recall`, `routine(s)`, `floor(s)`, `role(s)`, `note(s)`, `design`, `watch`, `events`, `mission`, `worktrees`, `approval`, `memory`, `swarm`, `window`, `workspace`, `run`, `browser run`, `agents`, `accounts`, `pool(s)`, `prelaunch`, `skills`/`skill`, `device(s)` (Android e iPhone/iPad físico vinculado), `ci watch`, `test` (roda local, sem o app), `app status`, `mcp`.
+`tab`, `peer(s)`, `portal(s)`/`open`, `say`/`recall`, `routine(s)`, `floor(s)`, `role(s)`, `note(s)`, `design`, `watch`, `events`, `mission`, `worktrees`, `approval`, `memory`, `swarm`, `window`, `workspace`, `run`, `browser run`, `recording`, `agents`, `accounts`, `pool(s)`, `prelaunch`, `skills`/`skill`, `device(s)` (Android e iPhone/iPad físico vinculado), `ci watch`, `test` (roda local, sem o app), `app status`, `mcp`.
 
 Flags globais: `--version` e `--json-args '{…}'`. Uma URL `http…` solta vira `portal.open`, porque o app define `BROWSER=ags`.
 
@@ -65,7 +65,7 @@ A tabela abaixo sai de `ipc/mcp.rs` e `forge/tools.rs`; o mesmo vale para a ajud
 <!-- Gerado por `bun run gen:catalogs` a partir do código; não edite à mão. -->
 | Family | Who sees it | Tools |
 |---|---|---|
-| Browser | every session | `browser_navigate`, `browser_pick`, `browser_marked`, `browser_snapshot`, `browser_click`, `browser_act`, `browser_type`, `browser_press`, `browser_select`, `browser_describe`, `browser_screenshot`, `browser_drag`, `browser_upload`, `browser_mock`, `browser_dialogs`, `browser_hover`, `browser_scroll`, `browser_wait`, `browser_history`, `browser_resize`, `browser_layout`, `browser_console`, `browser_network`, `browser_storage`, `browser_cookies`, `browser_performance`, `browser_eval` |
+| Browser | every session | `browser_navigate`, `browser_pick`, `browser_marked`, `browser_snapshot`, `browser_click`, `browser_act`, `browser_type`, `browser_press`, `browser_select`, `browser_describe`, `browser_screenshot`, `browser_record`, `browser_drag`, `browser_upload`, `browser_mock`, `browser_dialogs`, `browser_hover`, `browser_scroll`, `browser_wait`, `browser_history`, `browser_resize`, `browser_layout`, `browser_console`, `browser_network`, `browser_storage`, `browser_cookies`, `browser_performance`, `browser_eval` |
 | Fleet orchestration | every session (read-only roles get only the Read power) | `gemini_desktop_status`, `gemini_desktop_consult`, `gemini_desktop_result`, `agent_roster`, `run_plan`, `task_add`, `task_handoff`, `task_status`, `task_result`, `run_await`, `fact_add`, `facts_read`, `fact_read`, `task_reroute`, `task_cancel` |
 | Fleet memory | fleet tasks only (`--task`) | `memory_list`, `memory_get`, `memory_search`, `memory_open`, `memory_propose`, `memory_update`, `memory_delete`, `memory_promote_fact` |
 | Git account | every session | `git_account`, `git_repos`, `git_pr_list`, `git_pr_view`, `git_checks`, `git_pr_files`, `git_issue_list`, `git_issue_view`, `git_fetch`, `git_pull`, `git_push`, `git_pr_create`, `git_issue_create`, `git_tag`, `git_release_list`, `git_release_create`, `git_comment` |
@@ -73,7 +73,7 @@ A tabela abaixo sai de `ipc/mcp.rs` e `forge/tools.rs`; o mesmo vale para a ajud
 | Chat-mode conversations | interactive sessions (`--cwd`) | `chat_list`, `chat_new`, `chat_send`, `chat_wait`, `chat_show`, `chat_stop`, `chat_pending` |
 | Designs | interactive sessions (`--cwd`) | `design_list`, `design_get`, `design_view`, `design_create`, `design_open`, `design_page_add`, `design_page_rename`, `design_page_delete`, `design_artboard_add`, `design_artboard_update`, `design_artboard_duplicate`, `design_artboard_delete`, `design_comment_add`, `design_comment_resolve`, `design_note_add` |
 | Computer use | interactive sessions (`--cwd`); the app checks the caller's tab or conversation | `sim_act`, `desk_act` |
-| Devices | interactive sessions (`--cwd`); caller reach is checked and fleet tasks are refused | `device_list`, `device_shot`, `device_action` |
+| Devices | interactive sessions (`--cwd`); caller reach is checked and fleet tasks are refused | `device_list`, `device_shot`, `device_action`, `screen_recording_start`, `screen_recording_status`, `screen_recording_stop` |
 | Questions to the person | every session (team members get `refused`, see above) | `ask_user` |
 | Permission | fleet tasks only (`--task`) | `approve_tool_use` |
 <!-- END GENERATED: mcp-tools -->

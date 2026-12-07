@@ -14,6 +14,10 @@
 import { AGENT_PORTAL_SIZE, neighbors } from "@/features/canvas/board";
 import { boardKeyOfTab, canvasActions, flushSave, useCanvasStore } from "@/features/canvas/store";
 import { invoke } from "@tauri-apps/api/core";
+import {
+  screenRecordingAppendBrowserFrame, screenRecordingStart, screenRecordingStatus, screenRecordingStop,
+} from "@/features/screenRecording/ipc";
+import { useScreenRecordingStore } from "@/features/screenRecording/store";
 
 import { useTabsStore } from "@/features/tabs/store";
 import { useViewTabsStore } from "@/features/tabs/viewStore";
@@ -77,6 +81,8 @@ export interface BrowserHost {
   /** Una foto de la página como se ve ahora, guardada en disco. Devuelve la ruta. `tag`
    *  dice de quién es: va en el nombre del archivo. */
   screenshot: (tag?: string) => Promise<string>;
+  /** Foto de la página para una grabación ya visible, sin cambiar la tab activa. */
+  recordingScreenshot: () => Promise<string>;
   /** Uma foto da janela da página para a reserva visual do piloto. `complete` = a página inteira estava à vista (senão a foto sai cortada e as frações não valem). */
   visualShot: (region?: { left: number; top: number; right: number; bottom: number }, marks?: { left: number; top: number; right: number; bottom: number }[]) => Promise<{ path: string; complete: boolean; detail?: string }>;
   /** El panel de debug está abierto: solo mientras lo esté se anota la red. */
@@ -114,6 +120,15 @@ export function registerBrowserHost(host: BrowserHost): () => void {
   return () => {
     if (hosts.get(host.viewId) === host) hosts.delete(host.viewId);
   };
+}
+
+/** Captura y anexa un cuadro del navegador al archivo local de la sesión. */
+export async function captureBrowserRecordingFrame(viewId: string, recordingId: string): Promise<void> {
+  const host = hosts.get(viewId);
+  if (!host) throw new Error("A aba do navegador da gravação não está aberta.");
+  const path = await host.recordingScreenshot();
+  const status = await screenRecordingAppendBrowserFrame(recordingId, path);
+  useScreenRecordingStore.getState().setActive(status);
 }
 
 function waitForHost(viewId: string, timeoutMs: number): Promise<BrowserHost> {
@@ -652,6 +667,36 @@ async function execute(
       return `Screenshot ${id} of ${host.currentUrl()}${forWhom} saved to:\n${path}\n\n`
         + "Open it with your file tools. It is what the tab shows right now, not the whole document.";
     }
+    case "record": {
+      const action = str(request, "action") ?? "status";
+      if (!["start", "status", "stop"].includes(action)) throw new Error("action é start, status ou stop.");
+      const active = await screenRecordingStatus();
+      if (action === "status") {
+        if (!active) return "Não há gravação de tela ativa.";
+        if (active.surface !== "browser" || active.target !== host.viewId) {
+          return "Há uma gravação ativa em outra superfície. Ela precisa terminar antes de começar outra.";
+        }
+        return `Gravação ${active.state}: ${active.frames} quadros, ${active.elapsedMs} ms, ${active.bytes} bytes.\nManifesto local: ${active.manifestPath}${active.error ? `\nErro: ${active.error}` : ""}`;
+      }
+      if (action === "start") {
+        if (host.loadCount() === 0) throw new Error("Abra uma página antes de iniciar a gravação.");
+        if (active) {
+          if (active.surface === "browser" && active.target === host.viewId) {
+            return `Esta página já está sendo gravada (${active.frames} quadros).\nManifesto local: ${active.manifestPath}`;
+          }
+          throw new Error("Já existe uma gravação ativa em outra superfície; pare-a antes de iniciar esta.");
+        }
+        const started = await screenRecordingStart("browser", host.viewId, num(request, "interval_ms") ?? 500);
+        useScreenRecordingStore.getState().setActive(started);
+        return `Gravação do navegador iniciada: ${host.currentUrl()}\nIntervalo solicitado: ${started.intervalMs} ms. Use browser_record com action=status para acompanhar e action=stop para encerrar. Os quadros PNG e os horários ficam somente neste Mac.\nManifesto local: ${started.manifestPath}`;
+      }
+      if (!active || active.surface !== "browser" || active.target !== host.viewId) {
+        throw new Error("Não há gravação ativa desta aba do navegador para encerrar.");
+      }
+      const stopped = await screenRecordingStop(active.id);
+      useScreenRecordingStore.getState().setActive(null);
+      return `Gravação encerrada: ${stopped.frames} quadros, ${stopped.elapsedMs} ms, ${stopped.bytes} bytes.\nManifesto local: ${stopped.manifestPath}${stopped.error ? `\nErro: ${stopped.error}` : ""}`;
+    }
     case "drag":
       return inPage(host, { op: "drag", from: required(request, "from"), to: required(request, "to") }, true);
     case "upload": {
@@ -749,9 +794,10 @@ export async function runBrowserRequest(
   owner: ViewOwner | null = null
 ): Promise<string> {
   const { host, opened } = await hostFor(cwd, request, owner);
+  const recordingAction = request.op === "record" && ["status", "stop"].includes(String(request.action));
   // Una tab que se acaba de montar (restaurada, nunca mirada) todavía está cargando su
   // página: leerla ya diría "no hay página" cuando en un segundo la hay.
-  if (request.op !== "navigate" && host.loadCount() === 0 && !(await host.waitForLoad(0, 15_000))) {
+  if (!recordingAction && request.op !== "navigate" && host.loadCount() === 0 && !(await host.waitForLoad(0, 15_000))) {
     throw new Error("The browser for this project has no page loaded. Use browser_navigate with the project URL.");
   }
   return execute(cwd, host, request, opened, owner);

@@ -5,6 +5,7 @@ import { PhysicalSection, MirrorStatusLine } from "@/features/iphone/PhysicalPar
 import { PhysicalMenu, useDeviceActions } from "@/features/iphone/PhysicalControls";
 import { canTouch, statusView, type MirrorStatus, type PhysicalDevice } from "@/features/iphone/model";
 import { watchPhysical } from "@/features/iphone/store";
+import { RecordingButton } from "@/features/screenRecording/RecordingButton";
 
 import { SIM_BAR_H } from "./geometry";
 import { HIBERNATE_OPTIONS } from "./prefs";
@@ -198,6 +199,7 @@ export function SimulatorBar({ full, devices, current, physical, state, scale, l
       {physical ? (
         <>
           <MirrorStatusLine status={physical.status} className="ml-1.5 shrink text-[11px] text-white/70" />
+          <RecordingButton surface="ios" target={physical.id} disabled={!canTouch(physical.status)} dark titlePrefix={label} />
           <span className="flex-1" />
           <PhysicalHome device={physical.id} name={label} ready={canTouch(physical.status)} />
         </>
@@ -208,6 +210,7 @@ export function SimulatorBar({ full, devices, current, physical, state, scale, l
         <button type="button" className={button} disabled={!on} onClick={() => actions.onButton("lock")} title={t("simulator.lock")} aria-label={t("simulator.lock")}>{ICONS.lock}</button>
         <button type="button" className={button} disabled={!on} onClick={actions.onRotate} title={t("simulator.rotate")} aria-label={t("simulator.rotate")}>{ICONS.rotate}</button>
         <button type="button" className={button} disabled={!on} onClick={actions.onShot} title={t("simulator.shot")} aria-label={t("simulator.shot")}>{ICONS.shot}</button>
+        <RecordingButton surface="ios" target={current?.udid ?? ""} disabled={!on} dark titlePrefix={current?.name ?? label} />
         </>
       )}
       {full && (

@@ -41,6 +41,10 @@ Backend com detecção de versão, status e leitura de bastões/páginas por sub
 
 Núcleo Rust injetável e `ags sim act`: foto + OCR local + decisões visuais tipadas + HID do simulador e do iPhone físico, revisão antes de agir, confirmação humana na UI e guardas de privacidade dos preenchimentos. `ags desk act` (tela do Mac, com consentimento por objetivo) e o reconhecimento de conversas por protocolo em `sim act`/`desk act` entraram em seguida; árvore AX e navegador externo continuam pendentes. MCP tem tools equivalentes ao `ags device`, com mesmas guardas e escopo. A captura física rejeita quadros após anomalia e usa `devicectl` como reserva, registrando fonte e duração. Skills sempre ativas chegam a chats ativos sem aba TUI, enquanto `ags-orchestrator` segue seletiva. **Pendente nesta entrega:** E2E supervisionado com Jev no iPhone real e comparação medida do tempo completo iPhone × simulador; não contar mocks como validação nativa. Contrato e auditoria em [COMPUTER_USE_SUPERFICIES.md](./COMPUTER_USE_SUPERFACES.md).
 
+## Gravação de sessões visuais
+
+Controles no espelho do iPhone, no simulador, no Android e no navegador guardam quadros PNG com timestamps em `~/.ags/recordings/`; agentes têm `screen_recording_*` e `browser_record`. A gravação não é vídeo nem promete 60 fps: o intervalo padrão é 500 ms, com limites de 3 minutos, 600 quadros, 128 MB e captura apenas quando a vista de navegador está ativa. O desktop exige permissão de gravação de tela do macOS e consentimento por sessão. Formato e limites: [GRAVACAO_SESSAO.md](./GRAVACAO_SESSAO.md).
+
 ## Skills de computer use embutidas e o simulador mais firme
 
 `jev-sim-use` (0.4.2) e `agent-desktop` (v1.2.0) vêm com o app, fixadas por tag, commit e SHA-256, e se atualizam com ele. Nascem ligadas para todos os agentes pela chave nova "Ativa em todos os agentes" do painel de Skills. Elas complementam o `act` nativo: leem a árvore de acessibilidade e cobrem o Android; a ação continua no `act`, com confirmação e privacidade. Detalhe em [SKILLS_TERCEIROS.md](./SKILLS_TERCEIROS.md).

@@ -1,7 +1,7 @@
 ---
 name: ags-orchestrator
-description: Drive the ADE AGS desktop app from the terminal — open tabs with coding agents or plain shells in specific folders, run commands and dev servers in terminal tabs, read what they printed, type into them, manage windows, workspaces, skills and background fleet tasks, and let Jev do computer use on the canvas browser, an iOS simulator, a real iPhone or the Mac screen. Use when the user asks to set up a workspace, spin up agents across a monorepo, start or watch a dev server, run something in a terminal tab, check on what a tab is doing, send input to a running agent, or reach a goal by clicking through a web page, a simulator app or a Mac app.
-version: 1.52.0
+description: Drive the ADE AGS desktop app from the terminal — open tabs with coding agents or plain shells in specific folders, run commands and dev servers in terminal tabs, read what they printed, type into them, manage windows, workspaces, skills and background fleet tasks, let Jev do computer use, and record local screen frames from a browser, iPhone, simulator, Android device or Mac for review. Use when the user asks to set up a workspace, spin up agents across a monorepo, start or watch a dev server, run something in a terminal tab, check on what a tab is doing, send input to a running agent, or reach a goal by clicking through a web page, a simulator app or a Mac app.
+version: 1.53.0
 categories: [orchestration, tooling]
 compatible_agents: [claude-code, gemini-cli, codex, opencode, kimi-code, cursor, antigravity]
 license: MIT
@@ -27,6 +27,7 @@ of asking the user to click through the UI.
 | Find, read or write skills | [Skills](#installing-skills) |
 | Check on background fleet tasks | [The fleet](#the-fleet-background-agents) |
 | Let Jev click through a page, a simulator or the Mac | [Computer use with Jev](#computer-use-with-jev-portal-act-sim-act-desk-act) |
+| Record local screen frames for review | [Local screen recordings](#local-screen-recordings) |
 
 ## Before anything else
 
@@ -963,6 +964,33 @@ connected ones: `ags device list` shows them with `"source": "chat"` and an id l
 Unless the user turned on "Allow agents to control devices" in that panel (`"control": true`), you can
 only look at them (`shot`, `tree`); every other action fails. `say` does not apply to them.
 
+### Local screen recordings
+
+ADE records short visual sessions as timestamped PNG frames and a `manifest.ndjson` under
+`~/.ags/recordings/<session-id>/`. This is a local frame sequence, not an MP4 and not a
+60 fps video. The default is 2 frames per second; intervals from 250 ms to 5 s are allowed.
+Each session stops at 3 minutes, 600 frames or 128 MB. Only one session can run at a time.
+
+For a reachable iPhone, iOS simulator or Android device:
+
+```bash
+ags recording start --surface ios --target "iPhone"
+ags recording status
+ags recording stop
+```
+
+The `screen_recording_start`, `screen_recording_status` and `screen_recording_stop` MCP tools
+use the same reach rules as device screenshots. Stop after the action you want to inspect;
+the stop result gives the manifest path. Read that manifest and open only the frames needed
+for the task. For the Mac desktop, pass `--surface desktop` or use the same MCP tool; the
+app checks macOS Screen Recording permission and asks for consent before capturing.
+
+For an ADE browser tab, use `browser_record` with `action: "start"`, then `status` and
+`stop`. It captures only while that browser view is active and the ADE window is visible;
+switching away pauses frames without stopping the session. The browser page is not changed
+by recording. A session does not upload frames automatically; if you later ask an agent to
+interpret a frame, the normal data rules of that agent's provider apply.
+
 ### Computer use with Jev (`portal act`, `sim act`, `desk act`)
 
 Jev (the app's typed decision model) can reach a whole goal for you: it looks at the target, picks the next
@@ -1491,6 +1519,7 @@ flags of each command.
 | CORREÇÕES | `fix list`, `fix decide` |
 | POOLS DE CONTAS | `pools`, `pool create`, `pool delete` |
 | DISPOSITIVOS DO CANVAS | `devices`, `device create`, `device start`, `device tap`, `device swipe`, `device type`, `device launch`, `device close`, `device`, `device open`, `device button`, `device rotate`, `device clipboard`, `device say` |
+| GRAVAÇÃO DE TELA | `recording start`, `recording status`, `recording stop` |
 | PORTAIS DO CANVAS | `portals`, `portal create`, `portal close`, `open`, `portal navigate`, `portal snapshot`, `portal`, `portal type`, `portal press`, `portal reset`, `portal act` |
 | SIMULADOR IOS | `sim act` |
 | COMPUTER USE DO MAC | `desk act` |
@@ -1520,7 +1549,7 @@ flags of each command.
 <!-- Gerado por `bun run gen:catalogs` a partir do código; não edite à mão. -->
 | Family | Who sees it | Tools |
 |---|---|---|
-| Browser | every session | `browser_navigate`, `browser_pick`, `browser_marked`, `browser_snapshot`, `browser_click`, `browser_act`, `browser_type`, `browser_press`, `browser_select`, `browser_describe`, `browser_screenshot`, `browser_drag`, `browser_upload`, `browser_mock`, `browser_dialogs`, `browser_hover`, `browser_scroll`, `browser_wait`, `browser_history`, `browser_resize`, `browser_layout`, `browser_console`, `browser_network`, `browser_storage`, `browser_cookies`, `browser_performance`, `browser_eval` |
+| Browser | every session | `browser_navigate`, `browser_pick`, `browser_marked`, `browser_snapshot`, `browser_click`, `browser_act`, `browser_type`, `browser_press`, `browser_select`, `browser_describe`, `browser_screenshot`, `browser_record`, `browser_drag`, `browser_upload`, `browser_mock`, `browser_dialogs`, `browser_hover`, `browser_scroll`, `browser_wait`, `browser_history`, `browser_resize`, `browser_layout`, `browser_console`, `browser_network`, `browser_storage`, `browser_cookies`, `browser_performance`, `browser_eval` |
 | Fleet orchestration | every session (read-only roles get only the Read power) | `gemini_desktop_status`, `gemini_desktop_consult`, `gemini_desktop_result`, `agent_roster`, `run_plan`, `task_add`, `task_handoff`, `task_status`, `task_result`, `run_await`, `fact_add`, `facts_read`, `fact_read`, `task_reroute`, `task_cancel` |
 | Fleet memory | fleet tasks only (`--task`) | `memory_list`, `memory_get`, `memory_search`, `memory_open`, `memory_propose`, `memory_update`, `memory_delete`, `memory_promote_fact` |
 | Git account | every session | `git_account`, `git_repos`, `git_pr_list`, `git_pr_view`, `git_checks`, `git_pr_files`, `git_issue_list`, `git_issue_view`, `git_fetch`, `git_pull`, `git_push`, `git_pr_create`, `git_issue_create`, `git_tag`, `git_release_list`, `git_release_create`, `git_comment` |
@@ -1528,7 +1557,7 @@ flags of each command.
 | Chat-mode conversations | interactive sessions (`--cwd`) | `chat_list`, `chat_new`, `chat_send`, `chat_wait`, `chat_show`, `chat_stop`, `chat_pending` |
 | Designs | interactive sessions (`--cwd`) | `design_list`, `design_get`, `design_view`, `design_create`, `design_open`, `design_page_add`, `design_page_rename`, `design_page_delete`, `design_artboard_add`, `design_artboard_update`, `design_artboard_duplicate`, `design_artboard_delete`, `design_comment_add`, `design_comment_resolve`, `design_note_add` |
 | Computer use | interactive sessions (`--cwd`); the app checks the caller's tab or conversation | `sim_act`, `desk_act` |
-| Devices | interactive sessions (`--cwd`); caller reach is checked and fleet tasks are refused | `device_list`, `device_shot`, `device_action` |
+| Devices | interactive sessions (`--cwd`); caller reach is checked and fleet tasks are refused | `device_list`, `device_shot`, `device_action`, `screen_recording_start`, `screen_recording_status`, `screen_recording_stop` |
 | Questions to the person | every session (team members get `refused`, see above) | `ask_user` |
 | Permission | fleet tasks only (`--task`) | `approve_tool_use` |
 <!-- END GENERATED: mcp-tools -->
